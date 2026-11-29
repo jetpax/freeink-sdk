@@ -680,9 +680,21 @@ bool FtFont::metricsGlyph26_6(const GlyphId glyph, const uint32_t pixelSize26_6,
     lastGlyphFailure_ = GlyphFailure::Bounds;
     return false;
   }
-  out = {fixed16_16To26_6(slot->linearHoriAdvance), int16_t(left), int16_t(top), uint16_t(right - left),
-         uint16_t(top - bottom)};
+  // Where the next letter goes. A hinting that fits stems sideways (full auto-hinting, or the
+  // font's own hints) moves each glyph's ink to whole pixels, so its letters are placed by
+  // the hinted advance, whole pixels that agree with the ink; by the unhinted one, gaps came
+  // out a pixel narrower or wider by turns ("Calm Pilot"). Light and no hinting leave the
+  // ink where the font drew it, and keep the true advance, in 64ths.
+  const FT_Pos advance = fitsSideways() ? slot->advance.x : fixed16_16To26_6(slot->linearHoriAdvance);
+  out = {int32_t(advance), int16_t(left), int16_t(top), uint16_t(right - left), uint16_t(top - bottom)};
   return true;
+}
+
+// Whether the hinting moves stems sideways: all but none and light, and light too in 1-bit,
+// whose MONO target fits both ways (loadFlagsFor)
+bool FtFont::fitsSideways() const {
+  if (options_.hinting == HintingMode::None) return false;
+  return options_.monochrome || options_.hinting != HintingMode::Light;
 }
 
 int32_t FtFont::kerning26_6(const uint32_t left, const uint32_t right, const uint32_t pixelSize26_6) {
@@ -694,7 +706,9 @@ int32_t FtFont::kerningGlyphs26_6(const GlyphId left, const GlyphId right, const
   auto face = static_cast<FT_Face>(face_);
   if (FT_HAS_KERNING(face)) {
     FT_Vector value{};
-    if (FT_Get_Kerning(face, left, right, FT_KERNING_UNFITTED, &value) == 0 && value.x != 0) {
+    // Fitted (whole pixels) where the advances are, so letters stay on the pixels their ink is on
+    const FT_UInt mode = fitsSideways() ? FT_KERNING_DEFAULT : FT_KERNING_UNFITTED;
+    if (FT_Get_Kerning(face, left, right, mode, &value) == 0 && value.x != 0) {
       return int32_t(std::clamp<int64_t>(value.x, INT32_MIN, INT32_MAX));
     }
   }

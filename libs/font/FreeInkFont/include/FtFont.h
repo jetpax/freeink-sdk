@@ -160,6 +160,7 @@ class FtFont : public RasterFont {
   // face's owned copy is bounded by setGposByteBudget().
   GlyphId glyphId(uint32_t codepoint) const;
   bool metrics26_6(uint32_t codepoint, uint32_t pixelSize26_6, GlyphMetrics& out);
+  bool fitsSideways() const;   // the hinting moves stems sideways: letters go by hinted advances
   bool metricsGlyph26_6(GlyphId glyph, uint32_t pixelSize26_6, GlyphMetrics& out);
   int32_t kerning26_6(uint32_t left, uint32_t right, uint32_t pixelSize26_6);
   int32_t kerningGlyphs26_6(GlyphId left, GlyphId right, uint32_t pixelSize26_6);
