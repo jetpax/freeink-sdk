@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <cassert>
-#include <cstdio>
 #include <cstring>
 #include <type_traits>
 #include <vector>
@@ -81,7 +80,27 @@ static void testStream(bool reverse, unsigned gateOffset) {
   d._needFullClear = false;
   bus.clear();
   d.displayGrayscaleBase(bus, a.data(), RefreshMode::Full, false);
-  assert(lastRegister(bus, 0xe5) == 0x1e);  // honor Full even after an AA page
+  // Full is honored even after an AA page: a GC (TSSET 0x1E), then the straight DU
+  // pass that follows every clearing refresh on the X4 (TSSET 0x5A, OLD = ~target)
+  if constexpr (!std::is_same_v<Driver, Uc8279X4Driver>) {
+    assert(lastRegister(bus, 0xe5) == 0x1e);
+  } else {
+    size_t gc = bus.writes.size(), settle = bus.writes.size();
+    for (size_t i = 0; i < bus.writes.size(); ++i) {
+      const auto& w = bus.writes[i];
+      if (w.command != 0xe5 || w.bytes.empty()) continue;
+      if (w.bytes[0] == 0x1e && gc == bus.writes.size()) gc = i;
+      if (w.bytes[0] == 0x5a && gc != bus.writes.size()) settle = i;
+    }
+    assert(gc < bus.writes.size() && settle < bus.writes.size());
+    // The settle's OLD plane is the target inverted
+    bool inverted = false;
+    for (size_t i = gc; i < settle; ++i)
+      if (bus.writes[i].command == 0x10 && bus.writes[i].bytes.size() == 60000)
+        inverted = bus.writes[i].bytes[gateOffset * 100] == uint8_t(~a[0]);
+    assert(inverted);
+    assert(lastPlane(bus, 0x10).size() == 60000 && lastPlane(bus, 0x10)[gateOffset * 100] == a[0]);
+  }
   for (const auto& w : bus.writes)
     if (w.command == 0x10 || w.command == 0x13) assert(w.transactions == 1);
 }

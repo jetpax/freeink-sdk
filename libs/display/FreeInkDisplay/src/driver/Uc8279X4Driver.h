@@ -198,6 +198,10 @@ class Uc8279X4Driver : public PanelDriver {
   bool _pendingRefresh = false;
   bool _pendingTurnOff = false;
   bool _pendingPartial = false;
+  // The refresh under way is a clearing (GC) one: displayFinish follows it with
+  // one straight DU pass of the whole frame (settleAfterClear).
+  bool _pendingSettle = false;
+  void settleAfterClear(EpdBus& bus, const uint8_t* fb);
   // Set by displayWindow() for the duration of one refresh; consumed by
   // displayStart() when it builds the PTL (0x90) descriptor.
   bool _winActive = false;

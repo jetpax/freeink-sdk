@@ -533,6 +533,7 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
 
   startBwRefresh(bus, fast);
   _pendingPartial = fast;
+  _pendingSettle = !fast;
   _pendingTurnOff = turnOff;
   _pendingRefresh = true;
   return true;
@@ -661,12 +662,38 @@ void Uc8279X4Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   }
   _oldPlaneValid = true;
   _needFullClear = false;
+  if (_pendingSettle) {
+    _pendingSettle = false;
+    settleAfterClear(bus, fb);
+  }
 
   if (_pendingTurnOff) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" 8279x4_POF");
     _isScreenOn = false;
   }
+}
+
+// After a clearing GC refresh, one DU pass of the whole frame with OLD = ~target,
+// so every pixel is driven straight to its colour once more. The GC's flash
+// leaves the paper it flashed whiter than pixels that just turned white, so the
+// last screen stayed as a faint dark ghost (seen on an X4 Pro, 2026-11-29: the
+// stock GC, a Full and four flashing tables of our own all left it; a plain DU
+// switch and this pass after the GC did not). The GC keeps its charge-balanced
+// flash; this pass costs ~0.7 s on a clean only, never on a quick frame or a
+// window, which still drive just the pixels that change.
+void Uc8279X4Driver::settleAfterClear(EpdBus& bus, const uint8_t* fb) {
+  if (fb == nullptr) return;
+  streamPlane(bus, CMD_DTM2, fb);
+  streamPlane(bus, CMD_DTM1, fb, /*invert=*/true);
+  // The panel's own DU, as tried on the glass, not a caller's quick tables
+  const unsigned char* custom = _customLut;
+  _customLut = nullptr;
+  startBwRefresh(bus, true);
+  _customLut = custom;
+  bus.waitRefreshComplete(" 8279x4_settle_DRF");
+  bus.cmd(CMD_PARTIAL_OUT);
+  streamPlane(bus, CMD_DTM1, fb);
 }
 
 void Uc8279X4Driver::requestResync(uint8_t settlePasses) {
