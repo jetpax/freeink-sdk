@@ -433,6 +433,22 @@ void Uc8279X4Driver::streamWindow(EpdBus& bus, uint8_t ramCmd, const uint8_t* fb
   if (used) txn.writeBytes(buf, used);
 }
 
+bool Uc8279X4Driver::windowScrubbed() const {
+  for (const Rect& r : _scrubbed)
+    if (_winX >= r.x && _winY >= r.y && _winX + _winW <= r.x + r.w && _winY + _winH <= r.y + r.h) return true;
+  return false;
+}
+
+void Uc8279X4Driver::noteScrubbed() {
+  _scrubbed[_scrubbedAt] = {_winX, _winY, _winW, _winH};
+  _scrubbedAt = static_cast<uint8_t>((_scrubbedAt + 1) % (sizeof(_scrubbed) / sizeof(_scrubbed[0])));
+}
+
+void Uc8279X4Driver::grayLeft() {
+  _redriveAfterGray = true;
+  for (Rect& r : _scrubbed) r = {};
+}
+
 void Uc8279X4Driver::powerOnIfNeeded(EpdBus& bus, const char* tag) {
   if (_isScreenOn) return;  // vendor _powerOn(): no second PON while powered
   bus.cmd(CMD_POWER_ON);
@@ -490,9 +506,9 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
   // two 60 KB planes (48 ms each at the X4 Pro's 10 MHz). Outside it both planes
   // keep what the glass shows there, so the next whole-panel Fast still diffs
   // truly. Inside, it diffs against the OLD plane, which already holds what the
-  // glass shows there, so only pixels that change are driven. Only after a grey
-  // pass are all its pixels re-driven (OLD = ~target), since grey residue may be
-  // under it: re-driving every frame drove unchanged pixels again and again,
+  // glass shows there, so only pixels that change are driven. Only the first time
+  // after a grey pass are all its pixels re-driven (OLD = ~target), since grey residue
+  // may be under it: re-driving every frame drove unchanged pixels again and again,
   // which built up charge (2048 ghosted badly over a long game).
   _pendingWindowPlanes = _winActive && fast && !startRedrive && !paintDestination && !FREEINK_UC8279X4_ROWREV &&
                          !FREEINK_UC8279X4_XMIRROR;
@@ -500,7 +516,10 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
     bus.cmd(CMD_PARTIAL_IN);
     sendPartialWindow(bus);
     streamWindow(bus, CMD_DTM2, fb, false);
-    if (_redriveAfterGray) streamWindow(bus, CMD_DTM1, fb, /*invert=*/true);
+    if (_redriveAfterGray && !windowScrubbed()) {
+      streamWindow(bus, CMD_DTM1, fb, /*invert=*/true);
+      noteScrubbed();
+    }
     bus.cmd(CMD_PARTIAL_OUT);
     startBwRefresh(bus, true);
     _pendingPartial = true;
@@ -888,7 +907,7 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
     bus.data(_cfg.pll);
     _needFullClear = false;
     _oldPlaneValid = false;
-    _redriveAfterGray = true;
+    grayLeft();
     if (turnOff) {
       bus.cmd(CMD_POWER_OFF);
       bus.waitBusy("text AA power off");
@@ -988,6 +1007,7 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
   // displayStart), scrubbing residue with a cheap DU — an explicit Half GC
   // remains the strong purge.
   _directGrayOnPanel = _directGrayPass;
+  grayLeft();
   _redriveAfterGray = !_directGrayPass;
   if (_directGrayPass) _needFullClear = true;
   _grayImagePass = false;

@@ -206,6 +206,17 @@ class Uc8279X4Driver : public PanelDriver {
   // displayStart() when it builds the PTL (0x90) descriptor.
   bool _winActive = false;
   uint16_t _winX = 0, _winY = 0, _winW = 0, _winH = 0;
+  // The windows re-driven since the last grey pass, whose grey is gone: one inside any of these
+  // drives only the pixels that change. Re-driven each time, Home's clock and top row, every
+  // minute for hours, built up charge and a ghost over the whole of them.
+  struct Rect {
+    uint16_t x, y, w, h;
+  };
+  Rect _scrubbed[8] = {};
+  uint8_t _scrubbedAt = 0;  // where the next goes, over the oldest
+  bool windowScrubbed() const;
+  void noteScrubbed();
+  void grayLeft();  // a grey pass: every window is to be re-driven once more
   // The refresh under way sent the window's planes alone (displayStart), so
   // displayFinish syncs only the window's part of the OLD plane.
   bool _pendingWindowPlanes = false;

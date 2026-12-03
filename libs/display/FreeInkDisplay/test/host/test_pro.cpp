@@ -783,6 +783,48 @@ static void testMetalio() {
   assert(lastRegister(bus, 0x10) == 0x03);
 }
 
+// A window re-drives its pixels once after a grey page, then only those that change, whatever
+// other windows come between; the next grey page starts that again.
+static void testUc8279X4WindowScrubbedOnce() {
+  Uc8279X4Driver d;
+  EpdBus bus;
+  const auto a = frame(3), b = frame(89), lsb = frame(14), msb = frame(29);
+  const auto grayPage = [&] {
+    d.beginGrayscale(bus, a.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+    d.copyGrayscaleLsb(bus, lsb.data());
+    d.copyGrayscaleMsb(bus, msb.data());
+    d.displayGray(bus, a.data(), false, nullptr, false);
+    d.cleanupGrayscaleBuffers(bus, a.data());
+  };
+  // The OLD plane is written once as the window's own sync, and once more before it to re-drive
+  const auto redriven = [&](uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
+    bus.clear();
+    d.displayWindow(bus, b.data(), nullptr, x, y, w, h, false);
+    unsigned old = 0;
+    for (const auto& write : bus.writes)
+      if (write.command == 0x10) {
+        assert(write.bytes.size() == size_t(w / 8) * h);
+        ++old;
+      }
+    assert(old == 1 || old == 2);
+    return old == 2;
+  };
+  d.begin(bus);
+  d.display(bus, a.data(), nullptr, RefreshMode::Full, false);
+  assert(!redriven(0, 0, 56, 480));
+  for (int page = 0; page < 2; ++page) {
+    grayPage();
+    assert(redriven(0, 0, 56, 480));
+    assert(redriven(64, 240, 176, 224));
+    for (int minute = 0; minute < 3; ++minute) {
+      assert(!redriven(0, 0, 56, 480));
+      assert(!redriven(64, 240, 176, 224));
+    }
+    assert(!redriven(72, 248, 80, 100));   // inside one of them
+    assert(redriven(64, 240, 184, 224));   // past its edge
+  }
+}
+
 static void testDeferredGrayBase() {
   Uc8179Driver blocking, deferred;
   EpdBus first, second;
@@ -1077,6 +1119,7 @@ int main(int argc, char** argv) {
     }
   }
   BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4Pro;
+  testUc8279X4WindowScrubbedOnce();
   testDeferredGrayBase();
   testDeferredGrayFacadeUsesCurrentDrawFrame();
   testUc8179GrayShadeSplit();
