@@ -224,6 +224,15 @@ class FtFont : public RasterFont {
  private:
   void applyVariation(int weight, bool italic);
   bool ensureSize26_6(uint32_t pixelSize26_6);
+  // What fitting a glyph to whole pixels moved its left and right sides by (FreeType's lsb_delta
+  // and rsb_delta), in 64ths: kept for the glyphs last asked of, as kerning asks for both of a pair
+  struct SideDeltas {
+    uint32_t size = 0;
+    GlyphId glyph = 0;
+    int8_t left = 0, right = 0;
+  };
+  SideDeltas sideDeltas(GlyphId glyph, uint32_t pixelSize26_6);
+  SideDeltas sides_[64];
   bool prepareLoad();
   bool loadGlyph(GlyphId glyph, uint32_t pixelSize26_6);
   void applyGlobalProperties() const;  // FT_Property_Set, called right before each FT_Load_Glyph

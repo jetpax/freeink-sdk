@@ -309,6 +309,7 @@ void FtFont::deinit() {
   lastInitFailure_ = InitFailure::None;
   lastInitError_ = 0;
   size26_6_ = 0;
+  for (SideDeltas& s : sides_) s = {};
   obliqueShear_ = false;
   options_ = RenderOptions{};
   freeMonoBuffer();
@@ -453,6 +454,7 @@ bool FtFont::finishInit(const uint16_t sizePx, const int weight, const bool ital
   auto face = static_cast<FT_Face>(face_);
   applyVariation(weight, italic);
   size26_6_ = 0;
+  for (SideDeltas& s : sides_) s = {};
   if (!ensureSize26_6(uint32_t(sizePx) * 64u)) {
     lastInitFailure_ = InitFailure::SetSize;
     lastInitError_ = lastGlyphError_;
@@ -507,6 +509,7 @@ void FtFont::applyVariation(const int weight, const bool italic) {
 
 bool FtFont::setRenderOptions(const RenderOptions& options) {
   options_ = options;
+  for (SideDeltas& s : sides_) s = {};
   // Report (without refusing) a request this build can't honor, so a caller
   // with real logging can warn instead of silently getting degraded output —
   // e.g. monochrome with FREEINK_FONT_ENABLE_MONOCHROME off fails every
@@ -704,22 +707,43 @@ int32_t FtFont::kerning26_6(const uint32_t left, const uint32_t right, const uin
 int32_t FtFont::kerningGlyphs26_6(const GlyphId left, const GlyphId right, const uint32_t pixelSize26_6) {
   if (!left || !right || !ensureSize26_6(pixelSize26_6)) return 0;
   auto face = static_cast<FT_Face>(face_);
+  // Letters fitted sideways stay on the pixels their ink is on, so the kerning is whole pixels.
+  // What the fitting moved the two facing sides by is in it before it is rounded: the advance
+  // and the ink were each rounded alone, and where both went the same way the gap came out a
+  // pixel or two out ("liberti ne").
+  const auto fitted = [&](const int32_t kern) -> int32_t {
+    if (!fitsSideways()) return kern;
+    const int32_t gap = kern - sideDeltas(left, pixelSize26_6).right + sideDeltas(right, pixelSize26_6).left;
+    return ((gap + 32) >> 6) * 64;
+  };
   if (FT_HAS_KERNING(face)) {
     FT_Vector value{};
-    // Fitted (whole pixels) where the advances are, so letters stay on the pixels their ink is on
-    const FT_UInt mode = fitsSideways() ? FT_KERNING_DEFAULT : FT_KERNING_UNFITTED;
-    if (FT_Get_Kerning(face, left, right, mode, &value) == 0 && value.x != 0) {
-      return int32_t(std::clamp<int64_t>(value.x, INT32_MIN, INT32_MAX));
+    if (FT_Get_Kerning(face, left, right, FT_KERNING_UNFITTED, &value) == 0 && value.x != 0) {
+      return fitted(int32_t(std::clamp<int64_t>(value.x, INT32_MIN, INT32_MAX)));
     }
   }
   // GPOS fallback: modern fonts carry pair kerning only in the GPOS 'kern'
   // feature, which FT_Get_Kerning (legacy 'kern' table only) cannot see.
   // The parser returns font units; x_scale converts to 26.6 at this size.
   ensureGposLoaded();
-  if (!gposTable_) return 0;
+  if (!gposTable_) return fitted(0);
   const int32_t funits = gpos::PairKernAdjustment(gposTable_, gposTableSize_, left, right, gdefTable_, gdefTableSize_);
-  if (funits == 0) return 0;
-  return int32_t(std::clamp<FT_Long>(FT_MulFix(funits, face->size->metrics.x_scale), INT32_MIN, INT32_MAX));
+  if (funits == 0) return fitted(0);
+  return fitted(int32_t(std::clamp<FT_Long>(FT_MulFix(funits, face->size->metrics.x_scale), INT32_MIN, INT32_MAX)));
+}
+
+FtFont::SideDeltas FtFont::sideDeltas(const GlyphId glyph, const uint32_t pixelSize26_6) {
+  SideDeltas& slot = sides_[(glyph * 31u + (pixelSize26_6 >> 6)) % (sizeof(sides_) / sizeof(sides_[0]))];
+  if (slot.size != pixelSize26_6 || slot.glyph != glyph) {
+    slot = {};
+    if (!loadGlyph(glyph, pixelSize26_6)) return slot;
+    const FT_GlyphSlot g = static_cast<FT_Face>(face_)->glyph;
+    slot.size = pixelSize26_6;
+    slot.glyph = glyph;
+    slot.left = int8_t(std::clamp<FT_Pos>(g->lsb_delta, -64, 64));
+    slot.right = int8_t(std::clamp<FT_Pos>(g->rsb_delta, -64, 64));
+  }
+  return slot;
 }
 
 bool FtFont::lineMetrics26_6(const uint32_t pixelSize26_6, LineMetrics& out) {
