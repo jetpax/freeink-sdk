@@ -974,6 +974,20 @@ bool FreeInkDisplay::displayRetainedGrayscaleOverlay(uint16_t x, uint16_t y, uin
   return true;
 }
 
+bool FreeInkDisplay::supportsGrayscaleWindow() const { return _driver && _driver->supportsGrayscaleWindow(); }
+
+bool FreeInkDisplay::displayGrayscaleWindow(const uint8_t* lsb, const uint8_t* msb, uint16_t x, uint16_t y,
+                                            uint16_t w, uint16_t h) {
+  if (!_driver || _inverted || _inversionDirty || !frameBuffer || !lsb || !msb) return false;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  cancelGrayscalePass();
+  if (!_driver->displayGrayscaleWindow(_bus, frameBuffer, lsb, msb, x, y, w, h)) return false;
+  _shadowValid = false;
+  _redRamSynced = false;
+  return true;
+}
+
 void FreeInkDisplay::refreshDisplay(RefreshMode mode, bool turnOffScreen) { displayBuffer(mode, turnOffScreen); }
 
 void FreeInkDisplay::copyGrayscaleBuffers(const uint8_t* lsbBuffer, const uint8_t* msbBuffer) {

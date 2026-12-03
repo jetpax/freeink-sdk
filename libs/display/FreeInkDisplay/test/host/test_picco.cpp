@@ -498,6 +498,86 @@ static void expectOnePassTextAa2677(Ssd2677Driver& s) {
   s.setReaderRefresh(false);
 }
 
+// SE0400 window: after a reader page, only the pixels that change in the rectangle are driven,
+// its grey ones to their target; grey outside it stays, and the next whole frame still knows it.
+static void expectWindow2677(Ssd2677Driver& s) {
+  EpdBus bus;
+  Bytes base(48000, 0xFF), gray(48000, 0), next(48000, 0xFF);
+  const size_t in = 2 * 100 + 1, out = 2 * 100 + 5;
+  gray[in] = gray[out] = 0x18;
+  base[in] = base[out] = 0x7F;
+  s.display(bus, base.data(), nullptr, RefreshMode::Full, false);
+  s.setReaderRefresh(true);
+  s.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+  s.copyGrayscaleLsb(bus, gray.data());
+  s.copyGrayscaleMsb(bus, gray.data());
+  s.displayGray(bus, base.data(), false, nullptr, false);
+  next[in] = 0xEF;    // black goes white, one grey black, one grey white
+  next[out] = 0x00;   // outside the window: not shown
+  bus.clear();
+  s.displayWindow(bus, next.data(), nullptr, 8, 2, 16, 1, false);
+  const Bytes *packed = nullptr, *lut = nullptr;
+  unsigned refreshes = 0;
+  for (const auto& w : bus.writes) {
+    refreshes += w.command == 0x12;
+    if (w.command == 0x10) packed = &w.bytes;
+    if (w.command == 0x20) lut = &w.bytes;
+  }
+  Bytes expected(96000, 0xFF);
+  expected[in * 2] = 0x7E;        // 01 11 11 10
+  expected[in * 2 + 1] = 0x7F;    // 01 11 11 11
+  expected[out * 2] = 0x3F;       // 00 11 11 11: unchanged
+  assert(refreshes == 1 && packed && *packed == expected && s._needsPowerOn);
+  assert(lut && ssd2677LutDose(lut->data(), 1) == 0 && ssd2677LutDose(lut->data(), 2) == -24 &&
+         ssd2677LutDose(lut->data(), 3) == 24 && ssd2677LutDose(lut->data(), 4) == 0);
+  assert(s._grayPending && s._lsb[in] == 0 && s._lsb[out] == 0x18);
+  assert(s._old[in] == 0xEF && s._old[out] == 0x7F);
+  // In grey: a pixel whose tone is already right is held, in the rectangle and out of it.
+  const size_t at = 2 * 100 + 2;
+  Bytes page(48000, 0xFF), mask(48000, 0);
+  page[in] = 0xCF;      // was black at bit 4 alone: now at 5 and 4
+  mask[in] = 0x08;      // ...with a grey beside
+  page[at] = 0xFF;
+  mask[at] = 0x01;
+  page[out] = 0x00;     // outside: not shown
+  bus.clear();
+  assert(s.displayGrayscaleWindow(bus, page.data(), mask.data(), mask.data(), 8, 2, 16, 1));
+  refreshes = 0;
+  for (const auto& w : bus.writes) {
+    refreshes += w.command == 0x12;
+    if (w.command == 0x10) packed = &w.bytes;
+    if (w.command == 0x20) lut = &w.bytes;
+  }
+  expected.assign(96000, 0xAA);   // 10: held
+  expected[in * 2] = 0xA2;        // 10 10 00 10: the new black; the old one is held
+  expected[in * 2 + 1] = 0x6A;    // 01 10 10 10: the grey
+  expected[at * 2 + 1] = 0xA9;
+  assert(refreshes == 1 && *packed == expected);
+  assert(ssd2677LutDose(lut->data(), 1) == 24 && ssd2677LutDose(lut->data(), 2) == 15 &&
+         ssd2677LutDose(lut->data(), 3) == 0 && ssd2677LutDose(lut->data(), 4) == -24);
+  Bytes maker(lut_picco_se0400_text, lut_picco_se0400_text + 535);
+  for (size_t i = 0; i < 535; ++i) assert((*lut)[i] == maker[i] || (i >= 7 + 3 * 88 && i < 7 + 4 * 88));
+  assert(s._lsb[in] == 0x08 && s._lsb[at] == 0x01 && s._lsb[out] == 0x18 && s._old[in] == 0xCF);
+  // The same again drives nothing; then back to white drives just what wasn't
+  bus.clear();
+  assert(s.displayGrayscaleWindow(bus, page.data(), mask.data(), mask.data(), 8, 2, 16, 1));
+  for (const auto& w : bus.writes) if (w.command == 0x10) assert(w.bytes == Bytes(96000, 0xAA));
+  const Bytes blank(48000, 0xFF), none(48000, 0);
+  bus.clear();
+  assert(s.displayGrayscaleWindow(bus, blank.data(), none.data(), none.data(), 8, 2, 16, 1));
+  expected.assign(96000, 0xAA);
+  expected[in * 2] = 0xAF;        // two blacks to white
+  expected[in * 2 + 1] = 0xEA;    // the grey to white
+  expected[at * 2 + 1] = 0xAB;
+  for (const auto& w : bus.writes) if (w.command == 0x10) assert(w.bytes == expected);
+  assert(!s.displayGrayscaleWindow(bus, blank.data(), none.data(), none.data(), 4, 2, 16, 1));
+  // A rectangle that isn't whole bytes across falls back to the whole frame
+  bus.clear();
+  s.displayWindow(bus, next.data(), nullptr, 4, 2, 16, 1, false);
+  assert(!s._grayPending && s._old[out] == 0x00);
+  s.setReaderRefresh(false);
+}
+
 // DEPG0397 reader pages: one combined activation, no separate B/W base. Other
 // SSD1677 panels keep the two-pass overlay.
 static void expectOnePassTextAa(Ssd1677Driver& d, bool expected) {
@@ -599,6 +679,7 @@ int main(int argc, char** argv) {
     assert(lastRegister(bus, 0x00) == 0x27 && lastRegister(bus, 0xE9) == 0x01);
     if (argc > 2 && !strcmp(argv[2], "textaa")) {
       expectOnePassTextAa2677(s);
+      expectWindow2677(s);
       std::printf("Picco se0400: one-pass text AA passed\n");
       return 0;
     }

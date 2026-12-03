@@ -50,6 +50,13 @@ class Ssd2677Driver : public PanelDriver {
   void deepSleep(EpdBus& bus) override;
   void powerOffBetweenFrames(EpdBus& bus) override;
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  // Picco: drives only the pixels that change inside the rectangle. Grey left by the last
+  // grey pass stays as it is outside it. A Sticky takes the whole frame.
+  void displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, uint16_t x, uint16_t y, uint16_t w,
+                     uint16_t h, bool turnOff) override;
+  bool supportsGrayscaleWindow() const override { return BoardConfig::ACTIVE.board != BoardConfig::Board::Sticky; }
+  bool displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* lsb, const uint8_t* msb, uint16_t x,
+                              uint16_t y, uint16_t w, uint16_t h) override;
 
   // Overlay AA with the Picco's uploaded gray LUT on both boards. Sticky also
   // uses its OTP image waveform. Picco uploads its own slot-4 waveform.
@@ -82,6 +89,7 @@ class Ssd2677Driver : public PanelDriver {
 
  private:
   void initPanel(EpdBus& bus);
+  bool windowReady(const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h) const;
   void latchOtpWaveform(EpdBus& bus, uint8_t code);
   // exclusive: clear the high bit wherever the low bit is set.
   void sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo, bool exclusive = false);

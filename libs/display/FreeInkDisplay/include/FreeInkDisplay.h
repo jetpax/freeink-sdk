@@ -300,6 +300,10 @@ class FreeInkDisplay {
   void setRefreshIdleHook(void (*hook)(void* ctx), void* ctx);
   // Physical-pixel rectangle; restore=true removes the overlay from the retained gray image.
   bool displayRetainedGrayscaleOverlay(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool restore = false);
+  // The physical-pixel rectangle of a page with its grey edges, the overlay masks given whole:
+  // only the pixels in it whose tone changes are driven. False if nothing was shown.
+  bool supportsGrayscaleWindow() const;
+  bool displayGrayscaleWindow(const uint8_t* lsb, const uint8_t* msb, uint16_t x, uint16_t y, uint16_t w, uint16_t h);
   void skipInitialResync();
   void beginDisplayWork();
   void abortPostRefresh();

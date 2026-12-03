@@ -118,6 +118,13 @@ class PanelDriver {
   virtual bool displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y,
                                                uint16_t w, uint16_t h) { return false; }
 
+  // Show the rectangle of a page with its grey edges (fb and the two overlay masks, whole
+  // planes), driving only the pixels in it whose tone changes. False without painting when the
+  // panel has no such refresh, or isn't in a state for one.
+  virtual bool supportsGrayscaleWindow() const { return false; }
+  virtual bool displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* lsb, const uint8_t* msb,
+                                      uint16_t x, uint16_t y, uint16_t w, uint16_t h) { return false; }
+
   // --- grayscale (dual-plane LSB/MSB) ---
   virtual GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const {
     (void)mode;

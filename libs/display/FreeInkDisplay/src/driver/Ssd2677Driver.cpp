@@ -5,6 +5,7 @@
 #if FREEINK_DEVICE_PICCO || FREEINK_DEVICE_STICKY
 
 #include <cstring>
+#include <initializer_list>
 
 #include "../lut/Ssd2677Luts.h"
 #include "esp_heap_caps.h"
@@ -269,6 +270,102 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
   refreshWith(bus, mode == RefreshMode::Fast ? fastLut : lut_picco_se0400_full, !keepPower);
   if (_old) memcpy(_old, fb, size);  // new becomes old for the next frame
   _needsInitialFull = false;
+}
+
+// --- Windows (Picco) ---
+// The controller takes a whole frame of pixel codes, so a rectangle is made here: every pixel
+// outside it goes out as one that doesn't change, with a waveform that leaves those alone. The
+// maker's end with a frame of drive for them, harmless on a page turn, but a window comes again
+// and again (a clock's minute) and would fade the grey around it. Only that is taken out; what
+// changing pixels get is the maker's.
+static uint8_t s_windowLut[LUT_LEN];
+
+static const uint8_t* leaveAlone(const unsigned char* maker, std::initializer_list<unsigned> codes) {
+  memcpy(s_windowLut, maker, LUT_LEN);
+  for (const unsigned code : codes)
+    for (unsigned group = 0; group < 8; ++group) memset(s_windowLut + 7 + (code + 1) * 88 + group * 11 + 1, 0xFF, 2);
+  return s_windowLut;
+}
+
+// Sends the frame a byte of each plane at a time: planes(i, inside, high, low) for byte i.
+template <typename Planes>
+static void sendFrame(EpdBus& bus, const PanelGeometry& g, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                      Planes planes) {
+  static uint8_t chunk[1024];
+  bus.cmd(CMD_DATA);
+  auto txn = bus.beginTxn();
+  uint16_t n = 0;
+  for (uint16_t r = 0; r < g.height; ++r) {
+    for (uint16_t xb = 0; xb < g.widthBytes; ++xb) {
+      uint8_t high = 0xFF, low = 0xFF;
+      planes(static_cast<uint32_t>(r) * g.widthBytes + xb, r >= y && r < y + h && xb >= x / 8 && xb < (x + w) / 8, high,
+             low);
+      packPixels(high, low, &chunk[n]);
+      n += 2;
+      if (n == sizeof(chunk)) {
+        txn.writeBytes(chunk, n);
+        n = 0;
+      }
+    }
+  }
+  if (n) txn.writeBytes(chunk, n);
+}
+
+bool Ssd2677Driver::windowReady(const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h) const {
+  const PanelGeometry g = geometry();
+  return fb && w && h && x % 8 == 0 && w % 8 == 0 && x + w <= g.width && y + h <= g.height && !isSticky() && _old &&
+         !_needsInitialFull && !_glassUnknown;
+}
+
+void Ssd2677Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, uint16_t x, uint16_t y,
+                                  uint16_t w, uint16_t h, bool turnOff) {
+  if (!windowReady(fb, x, y, w, h)) {
+    display(bus, fb, prev, RefreshMode::Fast, turnOff);
+    return;
+  }
+  _textAa.invalidate();
+  _imageRetained = _grayMaskReady = false;
+  const bool gray = _grayPending && _lsb;
+  // High plane what was, low plane what is to be: 00 and 11 don't change
+  sendFrame(bus, geometry(), x, y, w, h, [&](uint32_t i, bool inside, uint8_t& high, uint8_t& low) {
+    high = low = _old[i];
+    if (!inside) return;
+    low = fb[i];
+    if (gray) {
+      // Grey pixels start opposite their target, so each is driven to it, as in display()
+      high = static_cast<uint8_t>((high & ~_lsb[i]) | (~low & _lsb[i]));
+      _lsb[i] = 0;
+    }
+    _old[i] = low;
+  });
+  refreshWith(bus, leaveAlone(lut_picco_se0400_fast, {0, 3}), true);  // powers off, as reader pages do
+}
+
+// The same in black, grey and white, with the reader pages' own waveform (00 black, 01 grey,
+// 10 held, 11 white). A pixel whose tone is already right is held, black and grey ones too,
+// where a page drives those again: again and again in one place would build up charge.
+bool Ssd2677Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* lsb, const uint8_t* msb,
+                                           uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
+  if (!lsb || !msb || !windowReady(fb, x, y, w, h) || !ensureLsb()) return false;
+  if (!_grayPending) memset(_lsb, 0, geometry().bufferSize);  // no grey on the glass
+  _textAa.invalidate();
+  _imageRetained = _grayMaskReady = false;
+  powerOn(bus);  // before the upload, as for a reader page
+  sendFrame(bus, geometry(), x, y, w, h, [&](uint32_t i, bool inside, uint8_t& high, uint8_t& low) {
+    high = 0xFF;
+    low = 0x00;
+    if (!inside) return;
+    const uint8_t gray = lsb[i] | msb[i], white = fb[i] & ~gray;
+    const uint8_t wasGray = _lsb[i], wasWhite = _old[i] & ~wasGray;
+    const uint8_t change = (gray ^ wasGray) | (white ^ wasWhite);
+    high = static_cast<uint8_t>(~change | white);
+    low = change & (gray | white);
+    _old[i] = fb[i];
+    _lsb[i] = gray;
+  });
+  refreshWith(bus, leaveAlone(lut_picco_se0400_text, {2}), true);
+  _grayPending = _afterReader = true;
+  return true;
 }
 
 void Ssd2677Driver::sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo, bool exclusive) {
