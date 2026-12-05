@@ -241,6 +241,11 @@ class PanelDriver {
     (void)ctx;
   }
   virtual void skipInitialResync() {}
+  // Whether a whole grey pass (displayGray after copyGrayscale*) leaves this
+  // driver a true black-and-white baseline of its own, so the next Fast or
+  // window needs no resync. Default: no, and FreeInkDisplay asks for one
+  // (requestResync) after every pass that isn't an overlay.
+  virtual bool grayPassKeepsBaseline() const { return false; }
   // Content-polarity hint: true while the facade is rendering inverted (dark
   // background) frames. Differential drivers idle unchanged pixels, so on a
   // dark background the residue of every white->black transition parks in the

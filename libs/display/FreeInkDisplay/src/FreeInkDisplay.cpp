@@ -945,7 +945,15 @@ void FreeInkDisplay::displayGrayBuffer(bool turnOffScreen, const unsigned char* 
     }
     _driver->displayGray(_bus, frameBuffer, turnOffScreen, nullptr, true);
     _inversionDirty = false;
-    cancelGrayscalePass();
+    if (_driver->grayPassKeepsBaseline()) {
+      // Shown, and the driver's baseline is true: the pass is over, as
+      // cancelGrayscalePass() leaves it, without the resync it asks for
+      _grayscaleMode = GrayscaleMode::Overlay;
+      _grayRows[0] = _grayRows[1] = 0;
+      _grayPassFailed = true;
+    } else {
+      cancelGrayscalePass();
+    }
     return;
   }
   _driver->displayGray(_bus, frameBuffer, turnOffScreen, lut, factoryMode);

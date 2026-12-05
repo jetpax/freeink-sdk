@@ -103,6 +103,11 @@ class Uc8279X4Driver : public PanelDriver {
 
   void requestResync(uint8_t settlePasses) override;
   void skipInitialResync() override;
+  // displayGray() restores the picture's base to both planes and marks the next
+  // B/W refresh to re-drive what it covers, or asks for the clear itself
+  // (a direct pass): a resync on top turned the first window after a
+  // four-tone picture into a whole-panel flash, in black and white.
+  bool grayPassKeepsBaseline() const override { return true; }
 
   // --- 4-level grayscale (anti-aliasing) ---
   // External-LUT path (ported from the UC8179 sibling). CrossPoint supplies DELTA
