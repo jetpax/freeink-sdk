@@ -2,6 +2,8 @@
 
 #include "TtfFont.h"
 
+#include "DrawText.h"  // nextCodepoint
+
 #include <string.h>
 
 #define STBTT_STATIC
@@ -237,6 +239,30 @@ RasterFont* FontChain::fontFor(uint32_t codepoint, uint8_t styleFlags,
   }
   if (faceFlagsOut != nullptr) *faceFlagsOut = bestFlags;
   return best;
+}
+
+int32_t FontChain::shape(const char* text, uint32_t len, uint16_t sizePx, uint8_t styleFlags,
+                         bool rtl, ShapedGlyph* out, uint32_t max, uint8_t* face) {
+  uint32_t first = 0;
+  uint32_t at = 0;
+  while (at < len) {
+    const uint32_t cp = nextCodepoint(text, len, at);
+    if (first == 0) first = cp;
+    if (needsShaping(cp)) {
+      first = cp;
+      break;
+    }
+  }
+  uint8_t flags = 0;
+  RasterFont* font = fontFor(first, styleFlags, &flags);
+  if (font == nullptr) return -1;
+  for (uint8_t i = 0; i < count_; ++i) {
+    if (entries_[i].font == font && entries_[i].flags == flags) {
+      if (face != nullptr) *face = i;
+      break;
+    }
+  }
+  return font->shape(text, len, sizePx, styleFlags, rtl, out, max, nullptr);
 }
 
 int16_t FontChain::advance(uint32_t codepoint, uint16_t sizePx, uint8_t styleFlags) {

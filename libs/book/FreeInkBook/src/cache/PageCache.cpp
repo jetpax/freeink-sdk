@@ -10,7 +10,7 @@ namespace book {
 
 namespace {
 
-constexpr uint16_t kFormatVersion = 5;  // v5: text measured and placed in 64ths of a pixel (Pen.h)
+constexpr uint16_t kFormatVersion = 6;  // v6: shaped runs, their glyphs after their text
 constexpr uint32_t kHeaderSize = 12;
 constexpr uint32_t kFooterSize = 24;  // v3: + anchors + totalChars
 // Partial (suspended-build) footer: the final footer's five u32 fields plus
@@ -191,15 +191,16 @@ bool PageCacheWriter::onPage(const Page& page) {
 
   for (uint16_t r = 0; r < page.runCount; ++r) {
     const PageTextRun& run = page.runs[r];
-    uint8_t rec[10];
+    uint8_t rec[12];
     putU16(rec, static_cast<uint16_t>(run.x));
     putU16(rec + 2, static_cast<uint16_t>(run.baselineY));
     putU16(rec + 4, run.sizePx);
     rec[6] = run.styleFlags;
-    rec[7] = 0;
+    rec[7] = run.glyphFace;
     putU16(rec + 8, run.len);
+    putU16(rec + 10, run.glyphCount);
     if (!writeRaw(rec, sizeof(rec))) return false;
-    if (!writeRaw(run.text, run.len)) return false;
+    if (!writeRaw(run.text, run.len + uint32_t(run.glyphCount) * sizeof(PageGlyph))) return false;
   }
   for (uint16_t m = 0; m < page.imageCount; ++m) {
     const PageImage& img = page.images[m];
@@ -529,17 +530,20 @@ static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t
 
   uint32_t pos = 10;
   for (uint16_t r = 0; r < runCount; ++r) {
-    if (pos + 10 > blobLen) return BookStatus::Stale;
+    if (pos + 12 > blobLen) return BookStatus::Stale;
     PageTextRun& run = runs[r];
     run.x = static_cast<int16_t>(getU16(blob + pos));
     run.baselineY = static_cast<int16_t>(getU16(blob + pos + 2));
     run.sizePx = getU16(blob + pos + 4);
     run.styleFlags = blob[pos + 6];
+    run.glyphFace = blob[pos + 7];
     run.len = getU16(blob + pos + 8);
-    pos += 10;
-    if (pos + run.len > blobLen) return BookStatus::Stale;
+    run.glyphCount = getU16(blob + pos + 10);
+    pos += 12;
+    const uint32_t bytes = run.len + uint32_t(run.glyphCount) * sizeof(PageGlyph);
+    if (pos + bytes > blobLen) return BookStatus::Stale;
     run.text = reinterpret_cast<const char*>(blob + pos);  // in-place, no copy
-    pos += run.len;
+    pos += bytes;
   }
   for (uint16_t m = 0; m < imageCount; ++m) {
     if (pos + 10 > blobLen) return BookStatus::Stale;

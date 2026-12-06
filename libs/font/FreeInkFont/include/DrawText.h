@@ -84,5 +84,30 @@ inline int32_t drawText(Font& metrics, int32_t x, int32_t baseline, const char* 
   return drawText(metrics, x, baseline, text, len, sizePx, styleFlags, faceFor, lay, [](uint32_t) {});
 }
 
+// A shaped run (Font::shape) drawn by `face`, the one that shaped it, from x on the baseline: each
+// glyph where the shaping put it, at the whole pixel nearest. `count` glyphs, each given by
+// `glyphAt(i, ShapedGlyph&)`; a glyph 0 (a space between words, or one the face lacks) is passed
+// over, by its advance. Struck `strikes` times, a pixel apart, as drawText strikes a letter. The
+// pen's end, in whole pixels, is returned.
+template <typename GlyphAt, typename Lay>
+inline int32_t drawGlyphs(RasterFont& face, int32_t x, int32_t baseline, uint32_t count, uint16_t sizePx,
+                          int strikes, GlyphAt glyphAt, Lay lay) {
+  int32_t pen = x * 64;
+  for (uint32_t i = 0; i < count; ++i) {
+    ShapedGlyph g;
+    glyphAt(i, g);
+    if (g.glyph != 0) {
+      const GlyphBitmap* bitmap = face.rasterizeGlyph(g.glyph, sizePx);
+      if (bitmap != nullptr && bitmap->pixels != nullptr) {
+        const int32_t gx = (pen + g.dx + 32) >> 6;
+        const int32_t gy = baseline - ((g.dy + 32) >> 6);
+        for (int s = 0; s < strikes; ++s) lay(*bitmap, gx + bitmap->xoff + s, gy + bitmap->yoff);
+      }
+    }
+    pen += g.advance;
+  }
+  return (pen + 32) >> 6;
+}
+
 }  // namespace font
 }  // namespace freeink

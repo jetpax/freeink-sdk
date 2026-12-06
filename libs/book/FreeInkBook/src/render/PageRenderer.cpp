@@ -173,12 +173,35 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
       if (missing++ == 0 && firstMissingOut != nullptr) *firstMissingOut = cp;
     };
     int32_t penX;
-    if (gray) {
-      // Ink darkens: the darker of what is there and the new (overlaps compose)
-      auto ink = [](uint8_t* p, uint8_t coverage) {
-        const uint8_t lum = static_cast<uint8_t>(255 - coverage);
-        if (lum < *p) *p = lum;
-      };
+    // Ink darkens: the darker of what is there and the new (overlaps compose)
+    auto ink = [](uint8_t* p, uint8_t coverage) {
+      const uint8_t lum = static_cast<uint8_t>(255 - coverage);
+      if (lum < *p) *p = lum;
+    };
+    if (run.glyphFace != 0) {
+      // A shaped run: its glyphs, by the face that shaped them, where the shaping put them
+      uint8_t faceFlags = 0;
+      RenderFont* face = fonts.face(static_cast<uint8_t>(run.glyphFace - 1), &faceFlags);
+      if (face == nullptr) continue;
+      const int strikes = (run.styleFlags & StyleBold) != 0 && (faceFlags & StyleBold) == 0 ? 2 : 1;
+      auto glyphAt = [&](uint32_t i, font::ShapedGlyph& g) { run.glyphAt(i, g); };
+      if (gray) {
+        penX = font::drawGlyphs(*face, run.x, run.baselineY, run.glyphCount, run.sizePx, strikes, glyphAt,
+                                [&](const GlyphBitmap& g, int32_t left, int32_t top) {
+                                  font::blitGlyph(frame, left, top, g, ink);
+                                });
+      } else {
+        penX = font::drawGlyphs(*face, run.x, run.baselineY, run.glyphCount, run.sizePx, strikes, glyphAt,
+                                [&](const GlyphBitmap& g, int32_t left, int32_t top) {
+                                  for (uint16_t gy = 0; gy < g.height; ++gy) {
+                                    const uint8_t* row = g.pixels + static_cast<uint32_t>(gy) * g.width;
+                                    for (uint16_t gx = 0; gx < g.width; ++gx) {
+                                      inkPixel(target, left + gx, top + gy, row[gx]);
+                                    }
+                                  }
+                                });
+      }
+    } else if (gray) {
       penX = font::drawText(fonts, run.x, run.baselineY, run.text, run.len, run.sizePx, run.styleFlags, faceFor,
                             [&](const GlyphBitmap& g, int32_t left, int32_t top) {
                               font::blitGlyph(frame, left, top, g, ink);

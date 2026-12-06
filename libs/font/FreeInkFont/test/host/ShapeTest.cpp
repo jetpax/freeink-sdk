@@ -1,7 +1,7 @@
-// Host test: HarfBuzz (built HB_TINY, as the firmware would have it) shapes Telugu, and FtFont
-// draws the glyphs it gives, by glyph ID.
+// Host test: HarfBuzz (built HB_TINY, as the firmware would have it) shapes Telugu or Farsi, and
+// FtFont draws the glyphs it gives, by glyph ID.
 //
-//   ShapeTeluguTest <font.ttf|.ttc> <out.pgm>
+//   ShapeTest <te|fa> <font.ttf|.ttc> <out.pgm>
 //
 // For each sample it prints HarfBuzz's glyphs as hb-shape prints them in font units
 // ([gid=cluster@x,y+advance|...]), so run_shape.sh can compare them with a full HarfBuzz's
@@ -21,13 +21,25 @@ using freeink::font::FtFont;
 
 namespace {
 
-const char* const SAMPLES[] = {
-    "తెలుగు",                       // Telugu
-    "క్ష్మి",                         // a three-consonant conjunct
-    "శ్రీ",                           // ra below, long i
-    "స్త్రీ",                          // three stacked
-    "కృష్ణుడు",                       // vocalic r, a conjunct, u signs
-    "అమ్మ ఒడిలో పాప నిద్రపోయింది",     // a sentence
+// One sample a line; run_shape.sh reads them from here for hb-shape, by the script's tag
+const char* const TELUGU[] = {
+    "తెలుగు",                       // te: Telugu
+    "క్ష్మి",                         // te: a three-consonant conjunct
+    "శ్రీ",                           // te: ra below, long i
+    "స్త్రీ",                          // te: three stacked
+    "కృష్ణుడు",                       // te: vocalic r, a conjunct, u signs
+    "అమ్మ ఒడిలో పాప నిద్రపోయింది",     // te: a sentence
+    nullptr,
+};
+const char* const FARSI[] = {
+    "فارسی",                        // fa: Farsi, with Farsi yeh
+    "می‌خواهم",                       // fa: a zero-width non-joiner inside the word
+    "کتاب‌ها",                        // fa: keheh, and the plural after a non-joiner
+    "سلام",                         // fa: lam-alef
+    "بِسْمِ",                          // fa: marks above and below
+    "گچ پژوهش ۱۴۰۳",                // fa: gaf, che, peh, zheh, Persian digits
+    "من این کتاب را دوست دارم.",      // fa: a sentence
+    nullptr,
 };
 const int SIZE = 40;
 
@@ -67,10 +79,14 @@ std::string serialize(hb_buffer_t* buf) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 3) {
-    fprintf(stderr, "usage: %s <font> <out.pgm>\n", argv[0]);
+  if (argc < 4 || (strcmp(argv[1], "te") != 0 && strcmp(argv[1], "fa") != 0)) {
+    fprintf(stderr, "usage: %s <te|fa> <font> <out.pgm>\n", argv[0]);
     return 2;
   }
+  const char* const* samples = strcmp(argv[1], "te") == 0 ? TELUGU : FARSI;
+  int count = 0;
+  while (samples[count] != nullptr) count++;
+  argv++;
   std::vector<uint8_t> data = readFile(argv[1]);
 
   // One copy of the font, read by both, as it would be in the mapped fonts partition
@@ -87,10 +103,11 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  const int W = 900, LINE = SIZE * 2, H = LINE * (int)(sizeof SAMPLES / sizeof *SAMPLES) + SIZE / 2;
+  const int W = 900, LINE = SIZE * 2, H = LINE * count + SIZE / 2;
   std::vector<uint8_t> page(W * H, 255);
   int line = 0;
-  for (const char* text : SAMPLES) {
+  for (int k = 0; k < count; k++) {
+    const char* text = samples[k];
     hb_buffer_t* buf = hb_buffer_create();
     hb_buffer_add_utf8(buf, text, -1, 0, -1);
     hb_buffer_guess_segment_properties(buf);
@@ -104,6 +121,7 @@ int main(int argc, char** argv) {
     unsigned n = 0;
     hb_glyph_info_t* info = hb_buffer_get_glyph_infos(buf, &n);
     hb_glyph_position_t* pos = hb_buffer_get_glyph_positions(buf, &n);
+    // HarfBuzz gives right-to-left text's glyphs in the order they are seen, left to right
     int32_t penX = 16 * 64;
     const int32_t baseline = (line * LINE + SIZE * 3 / 2) * 64;
     for (unsigned i = 0; i < n; i++) {

@@ -29,6 +29,7 @@
 // Opaque FreeType handles kept out of the public header.
 typedef struct FT_LibraryRec_* FtLibraryHandle;
 typedef struct FT_FaceRec_* FtFaceHandle;
+typedef struct hb_font_t hb_font_t;
 
 namespace freeink {
 namespace font {
@@ -220,8 +221,29 @@ class FtFont : public RasterFont {
   // Rasterizes one glyph to an 8-bit alpha GlyphBitmap. Valid until the next
   // rasterize() on this face (FreeType glyph-slot lifetime).
   const GlyphBitmap* rasterize(uint32_t codepoint, uint16_t sizePx) override;
+  const GlyphBitmap* rasterizeGlyph(uint32_t glyph, uint16_t sizePx) override {
+    return rasterizeGlyph26_6(glyph, uint32_t(sizePx) * 64u);
+  }
+
+  // Shaped with HarfBuzz (built with FREEINK_FONT_HARFBUZZ; -1 otherwise), over the face's own
+  // bytes, at its weight and slant on a variable font, and spaced by this face's own advances,
+  // hinted as it draws them, as text drawn a codepoint at a time is. A streamed face isn't
+  // shaped. HarfBuzz's state is made at the first shape and kept until deinit().
+  int32_t shape(const char* text, uint32_t len, uint16_t sizePx, uint8_t styleFlags, bool rtl,
+                ShapedGlyph* out, uint32_t max, uint8_t* face) override;
+  // The same at a size to the em in 64ths of a pixel, as metricsGlyph26_6 and rasterizeGlyph26_6
+  // take it
+  int32_t shape26_6(const char* text, uint32_t len, uint32_t pixelSize26_6, bool rtl, ShapedGlyph* out,
+                    uint32_t max);
 
  private:
+  struct Shaper;               // HarfBuzz's font and buffer, and the advances it has asked for
+  Shaper* shaper_ = nullptr;
+  bool makeShaper();
+  void freeShaper();
+  // HarfBuzz's glyph advance callback (hb_font_get_glyph_advance_func_t): this face's own
+  static int32_t shaperAdvance(hb_font_t* font, void* self, uint32_t glyph, void* user);
+
   void applyVariation(int weight, bool italic);
   bool ensureSize26_6(uint32_t pixelSize26_6);
   // What fitting a glyph to whole pixels moved its left and right sides by (FreeType's lsb_delta

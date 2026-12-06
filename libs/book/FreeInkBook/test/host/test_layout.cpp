@@ -273,14 +273,15 @@ void testMemoryIndependence() {
   std::printf("  layout high water: small %zu B, big %zu B (%u pages)\n", highWater[0],
               highWater[1], bigPages);
   // Ceiling anatomy: fixed layout buffers (paragraph text + breaks + bidi
-  // levels + line records + run table) + page sub-arena + ~50 KB
-  // parse/inflate state — all profile-tiered, all O(1) in chapter size.
+  // levels + shaped advances and faces + line records + run table + a word's
+  // and a run's shaped glyphs) + page sub-arena + ~50 KB parse/inflate state —
+  // all profile-tiered, all O(1) in chapter size.
 #if FREEINK_BOOK_PROFILE == FREEINK_BOOK_PROFILE_SMALL
   constexpr size_t kCeiling = 120 * 1024;
 #elif FREEINK_BOOK_PROFILE == FREEINK_BOOK_PROFILE_LARGE
-  constexpr size_t kCeiling = 256 * 1024;
+  constexpr size_t kCeiling = 320 * 1024;
 #else
-  constexpr size_t kCeiling = 152 * 1024;
+  constexpr size_t kCeiling = 192 * 1024;
 #endif
   CHECK(bigPages > 10);                             // the big chapter really paginated
   CHECK(highWater[1] < kCeiling);                   // absolute ceiling
@@ -454,7 +455,7 @@ void testSplitParseArena() {
     CHECK(opened.open("minimal.epub"));
     const ZipEntry* entry = opened.book.zip().find("OEBPS/text/ch2.xhtml");
     CHECK(entry != nullptr);
-    static uint8_t layoutBuf[224 * 1024];  // sized for the LARGE tier's buffers
+    static uint8_t layoutBuf[288 * 1024];  // sized for the LARGE tier's buffers, shaping's among them
     static uint8_t parseBuf[64 * 1024];
     Arena layoutArena{layoutBuf, sizeof(layoutBuf)};
     Arena parseArena{parseBuf, sizeof(parseBuf)};
@@ -499,7 +500,7 @@ void testSplitParseArena() {
     CHECK(opened.open("minimal.epub"));
     const ZipEntry* entry = opened.book.zip().find("OEBPS/text/ch2.xhtml");
     CHECK(entry != nullptr);
-    static uint8_t layoutBuf[224 * 1024];
+    static uint8_t layoutBuf[288 * 1024];
     static uint8_t parseBuf[64 * 1024];
     Arena layoutArena{layoutBuf, sizeof(layoutBuf)};
     Arena parseArena{parseBuf, sizeof(parseBuf)};

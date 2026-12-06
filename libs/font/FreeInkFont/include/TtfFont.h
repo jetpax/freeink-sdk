@@ -138,6 +138,19 @@ class FontChain : public Font {
   uint32_t ligature(uint32_t left, uint32_t right, uint8_t styleFlags) override;
   bool covers(uint32_t codepoint) override;
 
+  // Shaped by the face that draws the text's first letter that needs shaping (needsShaping), or
+  // its first letter where none does; *face is that face's number (face()).
+  int32_t shape(const char* text, uint32_t len, uint16_t sizePx, uint8_t styleFlags, bool rtl,
+                ShapedGlyph* out, uint32_t max, uint8_t* face) override;
+
+  // The face numbered `index`, as added, nullptr past the last; `faceFlagsOut` (optional) gets its
+  // style, as fontFor gives it.
+  RasterFont* face(uint8_t index, uint8_t* faceFlagsOut = nullptr) const {
+    if (index >= count_) return nullptr;
+    if (faceFlagsOut != nullptr) *faceFlagsOut = entries_[index].flags;
+    return entries_[index].font;
+  }
+
   // The face that will draw `codepoint` in `styleFlags`. `faceFlagsOut`
   // (optional) receives the chosen face's registered style — renderers use
   // it to synthesize bold when no real bold face exists.

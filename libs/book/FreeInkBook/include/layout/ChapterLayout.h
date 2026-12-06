@@ -15,6 +15,7 @@
 // kerning, images, and CSS arrive in Phase 4 per the design doc.
 
 #include <stdint.h>
+#include <string.h>
 
 #include "BookArena.h"
 #include "BookFont.h"
@@ -59,8 +60,24 @@ struct LayoutParams {
   uint32_t startChar = 0;
 };
 
+// One glyph of a shaped run, as a page keeps it: the face's glyph (0: none drawn, a space between
+// words), the byte of the run's text its cluster starts at, and its advance and offsets (x along,
+// y up) in 64ths of a pixel. Kept as bytes after the run's text, unaligned: read with glyphAt.
+struct PageGlyph {
+  uint16_t glyph;
+  uint16_t cluster;
+  int16_t advance;
+  int16_t dx;
+  int16_t dy;
+};
+
 // One horizontal run of same-styled text. `text` points into layout scratch
 // and is valid only while the owning PageSink::onPage() call runs.
+//
+// A run of a script that is shaped (font::needsShaping), Telugu or Farsi, say, is drawn by its
+// glyphs: `glyphFace` is then one more than the number of the chain's face that shaped it
+// (FontChain::face), and `glyphCount` PageGlyphs follow its text, in the order they are seen, left
+// to right. Its text stays in reading order, so its words can be found and its characters counted.
 struct PageTextRun {
   const char* text;
   uint16_t len;        // bytes of UTF-8
@@ -68,6 +85,15 @@ struct PageTextRun {
   int16_t baselineY;
   uint16_t sizePx;     // resolved size — headings differ from body
   uint8_t styleFlags;  // StyleFlags bits
+  uint8_t glyphFace = 0;
+  uint16_t glyphCount = 0;
+
+  // The run's glyph i, when it is a shaped run
+  void glyphAt(uint32_t i, font::ShapedGlyph& out) const {
+    PageGlyph g;
+    memcpy(&g, text + len + i * sizeof(PageGlyph), sizeof(PageGlyph));
+    out = {g.glyph, g.cluster, g.advance, g.dx, g.dy};
+  }
 };
 
 // One placed image. `href` is the container path of the image entry,

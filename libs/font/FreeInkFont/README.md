@@ -275,6 +275,19 @@ documentation:
 > Portions of this software are copyright © The FreeType Project
 > (www.freetype.org). All rights reserved.
 
+### HarfBuzz (MIT)
+
+`third_party/harfbuzz` is **HarfBuzz** 15.2.0 (https://harfbuzz.github.io), under
+its MIT-style licence — see `third_party/harfbuzz/COPYING`. Only the files the
+build includes are vendored: `src/harfbuzz/hb_tiny.cc` builds it `HB_TINY`, which
+keeps every OpenType shaper (Indic, Arabic, the Universal Shaping Engine and the
+rest) and leaves out AAT, subsetting and drawing; its memory comes from FontAlloc.
+On an ESP32-S3 it is about 200 KB of code at -Os. `test/host/run_shape.sh`
+checks that it shapes Telugu and Farsi as a full HarfBuzz's `hb-shape` does.
+
+To move to another release, export its `src` and list what `harfbuzz.cc` includes
+with `HB_TINY` (`c++ -std=c++17 -DHB_TINY -MM harfbuzz.cc`), then copy those files.
+
 ## CJK / large fonts
 
 stb_truetype needs the whole font file in RAM, which a no-PSRAM device can't do

@@ -261,14 +261,17 @@ enum : uint8_t { kBidiL = 0, kBidiR = 1, kBidiEN = 2, kBidiNeutral = 3 };
 
 uint8_t bidiClass(uint32_t cp) {
   if ((cp >= 0x0590 && cp <= 0x05FF) || (cp >= 0xFB1D && cp <= 0xFB4F)) return kBidiR;  // Hebrew
+  // Arabic-Indic and Farsi (extended Arabic-Indic) digits, and the Arabic decimal and thousands
+  // separators: numbers, read left to right in right-to-left text as European digits are
+  if ((cp >= 0x0660 && cp <= 0x066C) || (cp >= 0x06F0 && cp <= 0x06F9)) return kBidiEN;
   if ((cp >= 0x0600 && cp <= 0x07BF) || (cp >= 0x08A0 && cp <= 0x08FF) ||
       (cp >= 0xFB50 && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFF)) {
     return kBidiR;  // Arabic block (reorder-only; no shaping)
   }
   if (cp >= '0' && cp <= '9') return kBidiEN;
   if ((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || (cp >= 0x00C0 && cp <= 0x024F) ||
-      (cp >= 0x0370 && cp <= 0x058F) || cp >= 0x2E80) {
-    return kBidiL;  // Latin/Greek/Cyrillic/CJK — strong L for our purposes
+      (cp >= 0x0370 && cp <= 0x058F) || (cp >= 0x0900 && cp <= 0x1FFF) || cp >= 0x2E80) {
+    return kBidiL;  // Latin/Greek/Cyrillic, the Indic and Southeast Asian scripts, CJK
   }
   return kBidiNeutral;
 }
@@ -385,6 +388,7 @@ void reverseUtf8(char* s, uint32_t len) {
 enum : uint8_t {
   kBidiLevelMask = 0x07,
   kFocusBold = 0x40,  // focus reading: byte belongs to a word's bold prefix
+  kShaped = 0x80,     // byte of a word shaped whole (markShapedWords), or a space between two
   kFormShift = 3,
   kFormNone = 0,
   kFormIso = 1,
@@ -708,6 +712,12 @@ class LayoutEngine : public XmlHandler {
     parText_ = static_cast<char*>(scratch_.alloc(kParTextCap, 1));
     breaks_ = static_cast<char*>(scratch_.alloc(kParTextCap, 1));
     levels_ = static_cast<uint8_t*>(scratch_.alloc(kParTextCap, 1));
+    if (kShaping) {
+      shapedAdv_ = scratch_.allocArray<int16_t>(kParTextCap);
+      shapedFace_ = static_cast<uint8_t*>(scratch_.alloc(kParTextCap, 1));
+      shapeBuf_ = scratch_.allocArray<font::ShapedGlyph>(kShapeCap);
+      glyphBuf_ = scratch_.allocArray<PageGlyph>(kGlyphBufCap);
+    }
     spans_ = scratch_.allocArray<Span>(kMaxSpans);
     runs_ = scratch_.allocArray<PageTextRun>(kMaxRunsPerPage);
     images_ = scratch_.allocArray<PageImage>(kMaxImagesPerPage);
@@ -721,6 +731,9 @@ class LayoutEngine : public XmlHandler {
     styleText_ = static_cast<char*>(scratch_.alloc(kStyleTextCap, 1));
     chapterCssOk_ = styleText_ != nullptr && chapterBuilder_.begin(scratch_);
     void* pageBlock = scratch_.alloc(kPageArenaCap, alignof(max_align_t));
+    if (kShaping && (shapedAdv_ == nullptr || shapedFace_ == nullptr || shapeBuf_ == nullptr || glyphBuf_ == nullptr)) {
+      return false;
+    }
     if (parText_ == nullptr || breaks_ == nullptr || levels_ == nullptr || spans_ == nullptr || runs_ == nullptr ||
         images_ == nullptr || links_ == nullptr || lines_ == nullptr || pageBlock == nullptr) {
       return false;
@@ -1185,6 +1198,7 @@ class LayoutEngine : public XmlHandler {
   uint32_t decodeShaped(uint32_t end, uint32_t& i, const Span& span) const {
     const uint32_t pos = i;
     uint32_t cp = decodeUtf8(parText_, end, i);
+    if (levels_[pos] & kShaped) return cp;  // its word's glyphs come from the font's own shaping
     uint8_t form = static_cast<uint8_t>(levels_[pos] >> kFormShift);
     if (form == kFormSkip) {
       // An alef whose lam sits outside this walk's bounds (pathological
@@ -1264,6 +1278,66 @@ class LayoutEngine : public XmlHandler {
     return adv;
   }
 
+  // The advance of the character at pos (cp, after prevCp): a shaped word's, its clusters' as the
+  // font shaped them, on their first bytes (markShapedWords).
+  int32_t advanceAt(uint32_t pos, uint32_t cp, uint32_t prevCp, const Span& span,
+                    uint8_t extraFlags = 0) const {
+    if (levels_[pos] & kShaped) return shapedAdv_[pos];
+    return advanceFor(cp, prevCp, span, extraFlags);
+  }
+
+  // Words of a script that is shaped (font::needsShaping) are shaped whole, each in its span's
+  // size and style and its direction. Their bytes are marked kShaped, the face that shaped them
+  // kept (shapedFace_), and each glyph's advance put on the first byte of its cluster
+  // (shapedAdv_), so a word measured a character at a time comes to its shaped width. A space
+  // between two such words of one face goes with them, so a line of them is one run. Arabic's
+  // presentation forms and focus reading's bold prefixes are cleared from them. Where the font
+  // doesn't shape, nothing is marked, and Arabic keeps its presentation forms (shapeArabic).
+  void markShapedWords() {
+    if (!kShaping) return;
+    uint32_t i = 0;
+    while (i < parLen_) {
+      const uint32_t start = i;
+      const Span* span = &spanAt(i);
+      const uint8_t level = levels_[i] & kBidiLevelMask;
+      bool shaped = false;
+      while (i < parLen_ && parText_[i] != ' ' && parText_[i] != '\n' && &spanAt(i) == span &&
+             (levels_[i] & kBidiLevelMask) == level) {
+        if (font::needsShaping(decodeUtf8(parText_, parLen_, i))) shaped = true;
+      }
+      if (i == start) {
+        ++i;  // a space or a line break
+        continue;
+      }
+      if (!shaped) continue;
+      uint8_t face = 0;
+      const int32_t n = params_.font->shape(parText_ + start, i - start, spanSizePx(*span), span->flags,
+                                            (level & 1) != 0, shapeBuf_, kShapeCap, &face);
+      if (n < 0) continue;
+      for (uint32_t b = start; b < i; ++b) {
+        levels_[b] = static_cast<uint8_t>((levels_[b] & kBidiLevelMask) | kShaped);
+        shapedAdv_[b] = 0;
+        shapedFace_[b] = face;
+      }
+      for (int32_t k = 0; k < n && k < static_cast<int32_t>(kShapeCap); ++k) {
+        const uint32_t at = start + shapeBuf_[k].cluster;
+        if (at < i) shapedAdv_[at] = clamp16(shapedAdv_[at] + shapeBuf_[k].advance);
+      }
+    }
+    for (uint32_t b = 1; b + 1 < parLen_; ++b) {
+      if (parText_[b] != ' ' || !(levels_[b - 1] & kShaped) || !(levels_[b + 1] & kShaped)) continue;
+      if (shapedFace_[b - 1] != shapedFace_[b + 1] || &spanAt(b - 1) != &spanAt(b + 1)) continue;
+      if ((levels_[b - 1] & kBidiLevelMask) != (levels_[b + 1] & kBidiLevelMask)) continue;
+      levels_[b] = static_cast<uint8_t>((levels_[b] & kBidiLevelMask) | kShaped);
+      shapedFace_[b] = shapedFace_[b - 1];
+      shapedAdv_[b] = clamp16(advanceFor(' ', 0, spanAt(b)));
+    }
+  }
+
+  static int16_t clamp16(int32_t v) {
+    return static_cast<int16_t>(v < INT16_MIN ? INT16_MIN : v > INT16_MAX ? INT16_MAX : v);
+  }
+
   // A hyphen's advance, in 64ths of a pixel.
   int32_t hyphenFor(const Span& span, uint8_t flags) const {
     return params_.font->advance26_6('-', spanSizePx(span), flags);
@@ -1282,7 +1356,7 @@ class LayoutEngine : public XmlHandler {
         prev = 0;
       }
       const uint32_t cp = decodeShaped(to, i, span);
-      width += advanceFor(cp, prev, span, focusExtra(charStart));
+      width += advanceAt(charStart, cp, prev, span, focusExtra(charStart));
       prev = cp;
     }
     return width;
@@ -1330,6 +1404,7 @@ class LayoutEngine : public XmlHandler {
     paraRtl_ = computeBidiLevels(parText_, parLen_, levels_, &hasArabic);
     if (hasArabic) shapeArabic(parText_, parLen_, levels_, params_.font);
     if (params_.focusReading) markFocusWords(parText_, parLen_, levels_);
+    markShapedWords();
 
     // "ko-keep-all": word-unit breaking (CSS word-break: keep-all). UAX #14
     // allows breaks between Hangul syllables; this style demotes them so
@@ -1374,8 +1449,8 @@ class LayoutEngine : public XmlHandler {
       const int32_t leadingMargin =
           charStart == shapeSpan.start ? fine(marginBeforePx(shapeSpan)) : 0;
       const int32_t adv =
-          leadingMargin + advanceFor(cp, leadingMargin > 0 ? 0 : prevCp, shapeSpan,
-                                     focusExtra(charStart));
+          leadingMargin + advanceAt(charStart, cp, leadingMargin > 0 ? 0 : prevCp, shapeSpan,
+                                    focusExtra(charStart));
 
       if (cp != '\n' && lineWidth + adv > fine(maxWidth) && charStart > lineStart) {
         // Try a hyphen inside the overflowing word first; it beats breaking
@@ -1579,6 +1654,7 @@ class LayoutEngine : public XmlHandler {
     if (paraRtl_) {
       if (align == TextAlign::Left) align = TextAlign::Right;
       else if (align == TextAlign::Right) align = TextAlign::Left;
+      else if (align == TextAlign::Justify && !justify) align = TextAlign::Right;  // its last line
     }
     // x, where the next run goes, in 64ths of a pixel
     int32_t x = fine(params_.marginLeft + para_.indentPx +
@@ -1601,6 +1677,7 @@ class LayoutEngine : public XmlHandler {
       const Span* segSpan = &spanAt(rec.start);
       uint8_t segLevel = levels_[rec.start] & kBidiLevelMask;
       uint8_t segExtra = focusExtra(rec.start);
+      uint16_t segShape = shapeKey(rec.start);
       bool gapBefore = false, spaceBefore = false, scriptGap = false, compressBefore = false;
       uint32_t linePrev = 0;
       uint32_t i = rec.start;
@@ -1633,6 +1710,7 @@ class LayoutEngine : public XmlHandler {
           segSpan = &spanAt(next < rec.end ? next : charStart);
           segLevel = next < rec.end ? (levels_[next] & kBidiLevelMask) : level;
           segExtra = next < rec.end ? focusExtra(next) : extra;
+          segShape = next < rec.end ? shapeKey(next) : shapeKey(charStart);
           linePrev = cp;
           i = next;
           continue;
@@ -1642,13 +1720,15 @@ class LayoutEngine : public XmlHandler {
                             isCjk(cp) &&
                             (hangulStretch || !(isHangul(linePrev) && isHangul(cp)));
         const bool mixGap = linePrev != 0 && crossesScripts(linePrev, cp);
-        if (span != segSpan || level != segLevel || extra != segExtra || cjkGap || mixGap ||
-            compGap) {
+        const uint16_t shape = shapeKey(charStart);
+        if (span != segSpan || level != segLevel || extra != segExtra || shape != segShape || cjkGap ||
+            mixGap || compGap) {
           close(charStart, cjkGap, false, mixGap, compGap);
           segStart = charStart;
           segSpan = span;
           segLevel = level;
           segExtra = extra;
+          segShape = shape;
         }
         linePrev = cp;
         i = next;
@@ -1693,10 +1773,11 @@ class LayoutEngine : public XmlHandler {
     // --- emit in visual order -------------------------------------------------
     for (uint32_t v = 0; v < segCount; ++v) {
       const Seg& sg = segs[order[v]];
-      // Gap handling follows VISUAL adjacency: apply the logical gap cost of
-      // the segment it precedes (space advance + justify stretch).
+      // Gap handling follows VISUAL adjacency: the gap between this segment and the one to its
+      // left is the one before whichever of the two is read later (space advance + justify
+      // stretch): this one's, left to right, the other's, right to left.
       if (v > 0) {
-        const Seg& logicalOwner = sg;
+        const Seg& logicalOwner = order[v] > order[v - 1] ? sg : segs[order[v - 1]];
         if (logicalOwner.gapBefore || logicalOwner.spaceBefore) {
           if (logicalOwner.spaceBefore) {
             x += params_.font->advance26_6(' ', spanSizePx(*logicalOwner.span),
@@ -1727,6 +1808,7 @@ class LayoutEngine : public XmlHandler {
   // run/arena capacity is hit. Returns false on stop/failure.
   bool emitSeg(const Seg& sg, bool addHyphen, int16_t& baselineY, int32_t& x,
                uint16_t sizePx) {
+    if (levels_[sg.start] & kShaped) return emitShaped(sg, baselineY, x, sizePx);
     // Measure the segment (kerning resets at its start, matching natural
     // width accounting at gap boundaries).
     int32_t segWidth = 0;
@@ -1734,8 +1816,9 @@ class LayoutEngine : public XmlHandler {
       uint32_t i = sg.start;
       uint32_t prev = 0;
       while (i < sg.end) {
+        const uint32_t at = i;
         const uint32_t cp = decodeShaped(sg.end, i, *sg.span);
-        segWidth += advanceFor(cp, prev, *sg.span, sg.extraFlags);
+        segWidth += advanceAt(at, cp, prev, *sg.span, sg.extraFlags);
         prev = cp;
       }
     }
@@ -1775,31 +1858,122 @@ class LayoutEngine : public XmlHandler {
       copy[outLen++] = '-';
       segWidth += hyphenFor(*sg.span, runFlags);
     }
-    int16_t runBaseline = baselineY;
-    if (sg.span->flags & StyleSuperscript) {
-      runBaseline = static_cast<int16_t>(baselineY - (spanSizePx(*sg.span) * 33) / 100);
-    } else if (sg.span->flags & StyleSubscript) {
-      runBaseline = static_cast<int16_t>(baselineY + (spanSizePx(*sg.span) * 12) / 100);
-    }
+    const int16_t runBaseline = runBaselineFor(sg, baselineY);
     runs_[runCount_++] = {copy,
                           static_cast<uint16_t>(outLen),
                           static_cast<int16_t>(font::pixels26_6(x)),
                           runBaseline,
                           spanSizePx(*sg.span),
                           runFlags};
-    if (sg.span->link != 0 && linkCount_ < kMaxLinksPerPage) {
-      const uint8_t li = static_cast<uint8_t>(sg.span->link - 1);
-      const uint16_t sz = spanSizePx(*sg.span);
-      PageLink& pl = links_[linkCount_++];
-      pl.target = pageArena_.strdup(parLinkPath_[li]);
-      pl.fragment = pageArena_.strdup(parLinkFrag_[li]);
-      pl.x = static_cast<int16_t>(font::pixels26_6(x));
-      pl.y = static_cast<int16_t>(runBaseline - sz);
-      const int32_t widthPx = font::pixels26_6(segWidth);
-      pl.width = static_cast<uint16_t>(widthPx > 0 ? widthPx : 1);
-      pl.height = static_cast<uint16_t>(sz + sz / 4);
-      if (pl.target == nullptr || pl.fragment == nullptr) --linkCount_;
+    addLink(sg, x, runBaseline, segWidth);
+    x += segWidth;
+    return true;
+  }
+
+  // The link a segment's span is in, where the segment is (x and its width in 64ths of a pixel)
+  void addLink(const Seg& sg, int32_t x, int16_t runBaseline, int32_t segWidth) {
+    if (sg.span->link == 0 || linkCount_ >= kMaxLinksPerPage) return;
+    const uint8_t li = static_cast<uint8_t>(sg.span->link - 1);
+    const uint16_t sz = spanSizePx(*sg.span);
+    PageLink& pl = links_[linkCount_++];
+    pl.target = pageArena_.strdup(parLinkPath_[li]);
+    pl.fragment = pageArena_.strdup(parLinkFrag_[li]);
+    pl.x = static_cast<int16_t>(font::pixels26_6(x));
+    pl.y = static_cast<int16_t>(runBaseline - sz);
+    const int32_t widthPx = font::pixels26_6(segWidth);
+    pl.width = static_cast<uint16_t>(widthPx > 0 ? widthPx : 1);
+    pl.height = static_cast<uint16_t>(sz + sz / 4);
+    if (pl.target == nullptr || pl.fragment == nullptr) --linkCount_;
+  }
+
+  // The baseline of a segment's run: raised or lowered for a superscript or a subscript
+  int16_t runBaselineFor(const Seg& sg, int16_t baselineY) const {
+    if (sg.span->flags & StyleSuperscript) {
+      return static_cast<int16_t>(baselineY - (spanSizePx(*sg.span) * 33) / 100);
     }
+    if (sg.span->flags & StyleSubscript) {
+      return static_cast<int16_t>(baselineY + (spanSizePx(*sg.span) * 12) / 100);
+    }
+    return baselineY;
+  }
+
+  // What a byte's segment is, as far as shaping goes: not shaped, or shaped by which face
+  uint16_t shapeKey(uint32_t pos) const {
+    return (levels_[pos] & kShaped) ? shapedFace_[pos] : 0x100;
+  }
+
+  // Emits a segment of shaped words (markShapedWords) as one shaped run: its text as it is read,
+  // then its glyphs as they are seen, left to right. Each word is shaped again as it was measured;
+  // right to left, the last word comes first. The spaces between them are glyphs of none, by the
+  // space's advance. The run goes where emitSeg's would, and is as wide as the words measured.
+  bool emitShaped(const Seg& sg, int16_t& baselineY, int32_t& x, uint16_t sizePx) {
+    const bool rtl = (sg.level & 1) != 0;
+    const uint16_t runSize = spanSizePx(*sg.span);
+    uint32_t count = 0;
+    int32_t segWidth = 0;
+    auto put = [&](uint32_t glyph, uint32_t cluster, int32_t advance, int32_t dx, int32_t dy) {
+      if (count >= kGlyphBufCap) return;
+      glyphBuf_[count++] = {static_cast<uint16_t>(glyph), static_cast<uint16_t>(cluster), clamp16(advance),
+                            clamp16(dx), clamp16(dy)};
+    };
+    // The words and spaces, the first seen first
+    uint32_t a = rtl ? sg.end : sg.start;
+    while (rtl ? a > sg.start : a < sg.end) {
+      uint32_t from, to;
+      if (rtl) {
+        to = a;
+        from = a - 1;
+        if (parText_[from] != ' ') {
+          while (from > sg.start && parText_[from - 1] != ' ') --from;
+        }
+        a = from;
+      } else {
+        from = a;
+        to = a + 1;
+        if (parText_[from] != ' ') {
+          while (to < sg.end && parText_[to] != ' ') ++to;
+        }
+        a = to;
+      }
+      if (parText_[from] == ' ') {
+        put(0, from - sg.start, shapedAdv_[from], 0, 0);
+      } else {
+        const int32_t n = params_.font->shape(parText_ + from, to - from, runSize, sg.span->flags, rtl,
+                                              shapeBuf_, kShapeCap, nullptr);
+        for (int32_t k = 0; k < n && k < static_cast<int32_t>(kShapeCap); ++k) {
+          const font::ShapedGlyph& g = shapeBuf_[k];
+          put(g.glyph, from - sg.start + g.cluster, g.advance, g.dx, g.dy);
+        }
+      }
+      for (uint32_t b = from; b < to; ++b) segWidth += shapedAdv_[b];
+    }
+    const uint32_t textLen = sg.end - sg.start;
+    const uint32_t bytes = textLen + count * sizeof(PageGlyph);
+    if (runCount_ >= kMaxRunsPerPage) {
+      emitPage();
+      if (stopParse) return false;
+      baselineY = static_cast<int16_t>(pageY_ + params_.font->ascent(sizePx));
+    }
+    char* copy = static_cast<char*>(pageArena_.alloc(bytes, 1));
+    if (copy == nullptr) {
+      emitPage();
+      if (stopParse) return false;
+      baselineY = static_cast<int16_t>(pageY_ + params_.font->ascent(sizePx));
+      copy = static_cast<char*>(pageArena_.alloc(bytes, 1));
+      if (copy == nullptr) {
+        failed_ = true;
+        return false;
+      }
+    }
+    memcpy(copy, parText_ + sg.start, textLen);
+    memcpy(copy + textLen, glyphBuf_, count * sizeof(PageGlyph));
+    const int16_t runBaseline = runBaselineFor(sg, baselineY);
+    PageTextRun& run = runs_[runCount_++];
+    run = {copy, static_cast<uint16_t>(textLen), static_cast<int16_t>(font::pixels26_6(x)), runBaseline, runSize,
+           static_cast<uint8_t>(sg.span->flags | sg.extraFlags)};
+    run.glyphFace = static_cast<uint8_t>(shapedFace_[sg.start] + 1);
+    run.glyphCount = static_cast<uint16_t>(count);
+    addLink(sg, x, runBaseline, segWidth);
     x += segWidth;
     return true;
   }
@@ -1827,6 +2001,20 @@ class LayoutEngine : public XmlHandler {
   char* parText_ = nullptr;
   char* breaks_ = nullptr;
   uint8_t* levels_ = nullptr;  // bidi embedding level per byte
+  // Shaped words (markShapedWords): per byte, the advance its cluster has (64ths of a pixel; 0
+  // past a cluster's first byte) and the chain's face that shaped its word
+  int16_t* shapedAdv_ = nullptr;
+  uint8_t* shapedFace_ = nullptr;
+  // The small tier's hosts have no PSRAM, and no shaping font to go with them: it shapes nothing
+#if FREEINK_BOOK_PROFILE == FREEINK_BOOK_PROFILE_SMALL
+  static constexpr bool kShaping = false;
+#else
+  static constexpr bool kShaping = true;
+#endif
+  static constexpr uint32_t kShapeCap = 128;     // glyphs of one word
+  static constexpr uint32_t kGlyphBufCap = 512;  // glyphs of one run
+  font::ShapedGlyph* shapeBuf_ = nullptr;  // one word's glyphs, as shaped
+  PageGlyph* glyphBuf_ = nullptr;          // a shaped run's, as it is put together (emitShaped)
   bool paraRtl_ = false;
   Span* spans_ = nullptr;
   PageTextRun* runs_ = nullptr;

@@ -10,10 +10,16 @@
 #include <algorithm>
 #include <climits>
 #include <cstring>
+#include <new>
 
 #include "FontAlloc.h"
 #include "Gpos.h"
 #include "Gsub.h"
+
+#if FREEINK_FONT_HARFBUZZ
+#include <hb-ot.h>
+#include <hb.h>
+#endif
 
 namespace freeink {
 namespace font {
@@ -325,6 +331,7 @@ void FtFont::deinit() {
   gposLoadAttempted_ = false;
   fontData_ = nullptr;
   fontDataSize_ = 0;
+  freeShaper();
 }
 
 void FtFont::freeGsubTable() {
@@ -994,6 +1001,134 @@ const GlyphBitmap* FtFont::rasterizeGlyph26_6(const GlyphId glyph, const uint32_
   glyph_.advance = static_cast<int16_t>(s->advance.x >> 6);
   return &glyph_;
 }
+
+// ── Shaping ──────────────────────────────────────────────────────────────────
+
+#if FREEINK_FONT_HARFBUZZ
+
+struct FtFont::Shaper {
+  hb_font_t* font = nullptr;
+  hb_buffer_t* buffer = nullptr;
+  // The advances HarfBuzz has asked for, by glyph and size: a word's letters come back often, and
+  // each is a glyph loaded and hinted
+  struct Advance {
+    uint32_t glyph = UINT32_MAX;
+    uint32_t size26_6 = 0;
+    int32_t advance = 0;
+  };
+  Advance advances[256];
+};
+
+int32_t FtFont::shaperAdvance(hb_font_t* font, void* self, uint32_t glyph, void*) {
+  FtFont* ft = static_cast<FtFont*>(self);
+  int xScale = 0, yScale = 0;
+  hb_font_get_scale(font, &xScale, &yScale);
+  const uint32_t size26_6 = uint32_t(xScale);
+  Shaper::Advance& slot = ft->shaper_->advances[(glyph * 31u + size26_6) & 255u];
+  if (slot.glyph != glyph || slot.size26_6 != size26_6) {
+    GlyphMetrics metrics;
+    slot.glyph = glyph;
+    slot.size26_6 = size26_6;
+    slot.advance = ft->metricsGlyph26_6(glyph, size26_6, metrics) ? metrics.advance26_6 : 0;
+  }
+  return slot.advance;
+}
+
+bool FtFont::makeShaper() {
+  if (shaper_ != nullptr) return true;
+  if (!ready_ || fontData_ == nullptr) return false;  // a streamed face has no bytes to give it
+  void* block = fontAlloc(sizeof(Shaper));
+  if (block == nullptr) return false;
+  shaper_ = new (block) Shaper();
+  hb_blob_t* blob = hb_blob_create(reinterpret_cast<const char*>(fontData_), unsigned(fontDataSize_),
+                                   HB_MEMORY_MODE_READONLY, nullptr, nullptr);
+  hb_face_t* face = hb_face_create(blob, 0);
+  hb_blob_destroy(blob);
+  hb_font_t* parent = hb_font_create(face);
+  hb_face_destroy(face);
+  // The variable font's instance FreeType draws (its weight, its slant), so the glyphs and the
+  // GPOS positions are that instance's
+  FT_Face ft = static_cast<FT_Face>(face_);
+  if (FT_HAS_MULTIPLE_MASTERS(ft)) {
+    FT_MM_Var* mm = nullptr;
+    if (FT_Get_MM_Var(ft, &mm) == 0 && mm != nullptr) {
+      FT_Fixed fixed[16];
+      const unsigned axes = std::min<unsigned>(mm->num_axis, 16);
+      if (FT_Get_Var_Design_Coordinates(ft, axes, fixed) == 0) {
+        float coords[16];
+        for (unsigned i = 0; i < axes; ++i) coords[i] = float(fixed[i]) / 65536.0f;
+        hb_font_set_var_coords_design(parent, coords, axes);
+      }
+      FT_Done_MM_Var(g_lib, mm);
+    }
+  }
+  // Spaced by this face's advances, hinted as it draws them; the rest (GPOS, the glyphs) are the
+  // font's own
+  static hb_font_funcs_t* funcs = nullptr;
+  if (funcs == nullptr) {
+    funcs = hb_font_funcs_create();
+    hb_font_funcs_set_glyph_h_advance_func(funcs, shaperAdvance, nullptr, nullptr);
+    hb_font_funcs_make_immutable(funcs);
+  }
+  shaper_->font = hb_font_create_sub_font(parent);
+  hb_font_destroy(parent);
+  hb_font_set_funcs(shaper_->font, funcs, this, nullptr);
+  shaper_->buffer = hb_buffer_create();
+  if (!hb_buffer_allocation_successful(shaper_->buffer)) {
+    freeShaper();
+    return false;
+  }
+  return true;
+}
+
+void FtFont::freeShaper() {
+  if (shaper_ == nullptr) return;
+  hb_buffer_destroy(shaper_->buffer);
+  hb_font_destroy(shaper_->font);
+  shaper_->~Shaper();
+  fontFree(shaper_);
+  shaper_ = nullptr;
+}
+
+int32_t FtFont::shape(const char* text, uint32_t len, uint16_t sizePx, uint8_t, bool rtl,
+                      ShapedGlyph* out, uint32_t max, uint8_t*) {
+  return shape26_6(text, len, uint32_t(sizePx) * 64u, rtl, out, max);
+}
+
+int32_t FtFont::shape26_6(const char* text, uint32_t len, uint32_t pixelSize26_6, bool rtl, ShapedGlyph* out,
+                          uint32_t max) {
+  if (!makeShaper()) return -1;
+  // HarfBuzz's units are then 64ths of a pixel, as FreeType's are
+  const int scale = int(pixelSize26_6);
+  hb_font_set_scale(shaper_->font, scale, scale);
+  const unsigned ppem = (pixelSize26_6 + 32) >> 6;
+  hb_font_set_ppem(shaper_->font, ppem, ppem);
+  hb_buffer_t* buf = shaper_->buffer;
+  hb_buffer_clear_contents(buf);
+  hb_buffer_add_utf8(buf, text, int(len), 0, int(len));
+  hb_buffer_guess_segment_properties(buf);
+  hb_buffer_set_direction(buf, rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
+  hb_shape(shaper_->font, buf, nullptr, 0);
+  unsigned count = 0;
+  const hb_glyph_info_t* info = hb_buffer_get_glyph_infos(buf, &count);
+  const hb_glyph_position_t* pos = hb_buffer_get_glyph_positions(buf, &count);
+  for (unsigned i = 0; i < count && i < max; ++i) {
+    out[i] = {info[i].codepoint, info[i].cluster, pos[i].x_advance, pos[i].x_offset, pos[i].y_offset};
+  }
+  return int32_t(count);
+}
+
+#else
+
+bool FtFont::makeShaper() { return false; }
+void FtFont::freeShaper() {}
+int32_t FtFont::shaperAdvance(hb_font_t*, void*, uint32_t, void*) { return 0; }
+int32_t FtFont::shape(const char*, uint32_t, uint16_t, uint8_t, bool, ShapedGlyph*, uint32_t, uint8_t*) {
+  return -1;
+}
+int32_t FtFont::shape26_6(const char*, uint32_t, uint32_t, bool, ShapedGlyph*, uint32_t) { return -1; }
+
+#endif
 
 }  // namespace font
 }  // namespace freeink
