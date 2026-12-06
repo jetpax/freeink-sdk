@@ -216,6 +216,19 @@ void checkParity(const Book& book, const BookCatalog& catalog) {
     }
   }
   CHECK(catalog.zip().find("no/such/entry.xhtml") == nullptr);
+  // A path that differs from the zip's only in case finds the same entry: a book made where
+  // file names don't mind case can name "Text/cover.xhtml" and hold "Text/Cover.xhtml"
+  {
+    const char* href = book.spineItem(0)->href;
+    char upper[512];
+    size_t n = 0;
+    for (; href[n] != '\0' && n + 1 < sizeof(upper); ++n) {
+      upper[n] = (href[n] >= 'a' && href[n] <= 'z') ? static_cast<char>(href[n] - 'a' + 'A') : href[n];
+    }
+    upper[n] = '\0';
+    CHECK(std::strcmp(upper, href) != 0);
+    CHECK(book.zip().find(upper) == book.zip().find(href));
+  }
 
   // Cover parity: the manifest item flagged isCoverImage must match.
   const ZipEntry* bookCover = nullptr;

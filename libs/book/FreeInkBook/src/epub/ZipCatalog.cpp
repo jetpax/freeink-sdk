@@ -195,6 +195,21 @@ BookStatus ZipCatalog::open(BookSource& source, Arena& arena) {
   return BookStatus::Ok;
 }
 
+namespace {
+
+// Two paths the same but for the case of their ASCII letters
+bool sameIgnoringCase(const char* a, const char* b) {
+  for (;; ++a, ++b) {
+    char x = *a, y = *b;
+    if (x >= 'A' && x <= 'Z') x = static_cast<char>(x - 'A' + 'a');
+    if (y >= 'A' && y <= 'Z') y = static_cast<char>(y - 'A' + 'a');
+    if (x != y) return false;
+    if (x == '\0') return true;
+  }
+}
+
+}  // namespace
+
 const ZipEntry* ZipCatalog::find(const char* path) const {
   if (path == nullptr) return nullptr;
   const uint32_t hash = hashPath(path);
@@ -202,6 +217,12 @@ const ZipEntry* ZipCatalog::find(const char* path) const {
     if (entries_[i].nameHash == hash && strcmp(entries_[i].name, path) == 0) {
       return &entries_[i];
     }
+  }
+  // A book made where file names don't mind case (Windows, macOS) can name a file
+  // "Text/cover.xhtml" that the zip holds as "Text/Cover.xhtml": what its maker's reader found
+  // is found here too
+  for (size_t i = 0; i < count_; ++i) {
+    if (sameIgnoringCase(entries_[i].name, path)) return &entries_[i];
   }
   return nullptr;
 }
