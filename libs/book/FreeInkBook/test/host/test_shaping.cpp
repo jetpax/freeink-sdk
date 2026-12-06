@@ -1,9 +1,10 @@
-// Host test: a Telugu chapter and a Farsi one laid out and drawn as a board would, with FtFont
-// faces that shape with HarfBuzz (built HB_TINY). Their words must come out as shaped runs that
-// stay inside the page, right-to-left paragraphs must keep to the right margin, and each
-// chapter's first page is drawn into a greyscale PGM to look at.
+// Host test: a Telugu chapter, a Farsi one and a Hebrew one laid out and drawn as a board would,
+// with FtFont faces that shape with HarfBuzz (built HB_TINY). Their words must come out as shaped
+// runs that stay inside the page (Hebrew's only where it has points: its letters don't join),
+// right-to-left paragraphs must keep to the right margin, and each chapter's first page is drawn
+// into a greyscale PGM to look at.
 //
-//   test_shaping <book.epub> <telugu font> <farsi font> <latin font> <out dir>
+//   test_shaping <book.epub> <telugu font> <farsi font> <hebrew font> <latin font> <out dir>
 //
 // run_shaping.sh builds it, makes the book, and turns the pages into PNGs.
 #include <cstdio>
@@ -157,11 +158,14 @@ void layOut(Book& book, HostFileSource& source, const char* href, FontChain& fon
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 6) {
-    std::fprintf(stderr, "usage: %s <book.epub> <telugu font> <farsi font> <latin font> <out dir>\n", argv[0]);
+  if (argc < 7) {
+    std::fprintf(stderr, "usage: %s <book.epub> <telugu font> <farsi font> <hebrew font> <latin font> <out dir>\n",
+                 argv[0]);
     return 2;
   }
-  const std::vector<uint8_t> telugu = readFile(argv[2]), farsi = readFile(argv[3]), latin = readFile(argv[4]);
+  const std::vector<uint8_t> telugu = readFile(argv[2]), farsi = readFile(argv[3]), hebrew = readFile(argv[4]),
+                             latin = readFile(argv[5]);
+  const char* outDir = argv[6];
 
   HostFileSource source;
   CHECK(source.open(argv[1]));
@@ -172,11 +176,13 @@ int main(int argc, char** argv) {
 
   // Each script's font first, its bold from the same variable file, then a Latin font for what
   // the script's lacks
-  FtFont teRegular, teBold, faRegular, faBold, latinFace;
+  FtFont teRegular, teBold, faRegular, faBold, heRegular, heBold, latinFace;
   CHECK(teRegular.init(telugu.data(), telugu.size(), kSize, 400));
   CHECK(teBold.init(telugu.data(), telugu.size(), kSize, 700));
   CHECK(faRegular.init(farsi.data(), farsi.size(), kSize, 400));
   CHECK(faBold.init(farsi.data(), farsi.size(), kSize, 700));
+  CHECK(heRegular.init(hebrew.data(), hebrew.size(), kSize, 400));
+  CHECK(heBold.init(hebrew.data(), hebrew.size(), kSize, 700));
   CHECK(latinFace.init(latin.data(), latin.size(), kSize, 400));
 
   char out[512];
@@ -184,15 +190,22 @@ int main(int argc, char** argv) {
   te.add(&teRegular);
   te.add(&teBold, freeink::font::StyleBold);
   te.add(&latinFace);
-  std::snprintf(out, sizeof out, "%s/te.pgm", argv[5]);
+  std::snprintf(out, sizeof out, "%s/te.pgm", outDir);
   layOut(book, source, "OEBPS/te.xhtml", te, "te", out, false);
 
   FontChain fa;
   fa.add(&faRegular);
   fa.add(&faBold, freeink::font::StyleBold);
   fa.add(&latinFace);
-  std::snprintf(out, sizeof out, "%s/fa.pgm", argv[5]);
+  std::snprintf(out, sizeof out, "%s/fa.pgm", outDir);
   layOut(book, source, "OEBPS/fa.xhtml", fa, "fa", out, true);
+
+  FontChain he;
+  he.add(&heRegular);
+  he.add(&heBold, freeink::font::StyleBold);
+  he.add(&latinFace);
+  std::snprintf(out, sizeof out, "%s/he.pgm", outDir);
+  layOut(book, source, "OEBPS/he.xhtml", he, "he", out, true);
 
   std::printf("%d checks, %d failed\n", checks, failures);
   return failures == 0 ? 0 : 1;

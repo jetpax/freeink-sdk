@@ -1,9 +1,10 @@
 #!/bin/sh
-# A Telugu chapter and a Farsi one laid out and drawn with FtFont faces that shape with HarfBuzz
-# (FREEINK_FONT_HARFBUZZ, built HB_TINY as the firmware has it), as test_shaping.cpp checks. The
-# fonts are TrueType, as a board reads, such as Noto Sans Telugu and Vazirmatn (both OFL):
+# A Telugu chapter, a Farsi one and a Hebrew one laid out and drawn with FtFont faces that shape
+# with HarfBuzz (FREEINK_FONT_HARFBUZZ, built HB_TINY as the firmware has it), as test_shaping.cpp
+# checks. The fonts are TrueType, as a board reads, such as Noto Sans Telugu, Vazirmatn and Noto
+# Sans Hebrew (all OFL):
 #
-#   run_shaping.sh <telugu font> <farsi font> [out dir]
+#   run_shaping.sh <telugu font> <farsi font> <hebrew font> [out dir]
 #
 # Each chapter's first page is left in the out dir as a PNG to look at.
 set -eu
@@ -11,7 +12,8 @@ set -eu
 cd "$(dirname "$0")"
 TELUGU=$1
 FARSI=$2
-OUT=${3:-$(pwd)}
+HEBREW=$3
+OUT=${4:-$(pwd)}
 FONT_ROOT=../../../../font/FreeInkFont
 BUILD_DIR=$(mktemp -d "${TMPDIR:-/tmp}/freeinkbook-shaping.XXXXXX")
 trap 'rm -rf "$BUILD_DIR"' EXIT HUP INT TERM
@@ -33,6 +35,13 @@ fa = """<?xml version="1.0" encoding="UTF-8"?>
 گچ، پژوهش، چراغ و ژاله واژه‌هایی با حروف ویژهٔ فارسی‌اند (پ، چ، ژ، گ).</p>
 <p>این کتاب با <b>CalmPilot</b> و فایل EPUB خوانده شد. <b>سلام بر شما!</b> بِسْمِ اللّٰه.</p>
 </body></html>"""
+he = """<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="he" dir="rtl"><head><title>עברית</title></head><body>
+<h1>סיפור בעברית</h1>
+<p>אני אוהב לקרוא ספרים. בשנת 2026 קראתי את הספר הזה ב־CalmPilot, קובץ EPUB קטן.
+"שלום", אמרה הילדה, והלכה הביתה (לאט לאט) עם 3 חברות.</p>
+<p>בְּרֵאשִׁית בָּרָא אֱלֹהִים אֵת הַשָּׁמַיִם וְאֵת הָאָרֶץ. <b>שלום עליכם!</b></p>
+</body></html>"""
 opf = """<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
@@ -42,8 +51,9 @@ opf = """<?xml version="1.0" encoding="UTF-8"?>
   <manifest>
     <item id="te" href="te.xhtml" media-type="application/xhtml+xml"/>
     <item id="fa" href="fa.xhtml" media-type="application/xhtml+xml"/>
+    <item id="he" href="he.xhtml" media-type="application/xhtml+xml"/>
   </manifest>
-  <spine><itemref idref="te"/><itemref idref="fa"/></spine>
+  <spine><itemref idref="te"/><itemref idref="fa"/><itemref idref="he"/></spine>
 </package>"""
 container = """<?xml version="1.0"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -55,6 +65,7 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
     z.writestr("OEBPS/content.opf", opf, compress_type=zipfile.ZIP_DEFLATED)
     z.writestr("OEBPS/te.xhtml", te, compress_type=zipfile.ZIP_DEFLATED)
     z.writestr("OEBPS/fa.xhtml", fa, compress_type=zipfile.ZIP_DEFLATED)
+    z.writestr("OEBPS/he.xhtml", he, compress_type=zipfile.ZIP_DEFLATED)
 EOF
 
 # --- build -------------------------------------------------------------------
@@ -86,9 +97,9 @@ c++ -std=c++17 -O1 -Wall -Wextra -Werror $DEFINES $INCLUDES \
 
 # --- run ---------------------------------------------------------------------
 STATUS=0
-"$BUILD_DIR/test_shaping" "$BUILD_DIR/shaping.epub" "$TELUGU" "$FARSI" ../fixtures/fonts/DejaVuSans.ttf "$BUILD_DIR" ||
+"$BUILD_DIR/test_shaping" "$BUILD_DIR/shaping.epub" "$TELUGU" "$FARSI" "$HEBREW" ../fixtures/fonts/DejaVuSans.ttf "$BUILD_DIR" ||
   STATUS=$?
-for script in te fa; do
+for script in te fa he; do
   python3 - "$BUILD_DIR/$script.pgm" "$OUT/shaping-$script.png" <<'EOF'
 import struct, sys, zlib
 data = open(sys.argv[1], "rb").read()
