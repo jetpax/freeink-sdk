@@ -99,7 +99,7 @@ c++ -std=c++17 -O1 -Wall -Wextra -Werror $DEFINES $INCLUDES \
 STATUS=0
 "$BUILD_DIR/test_shaping" "$BUILD_DIR/shaping.epub" "$TELUGU" "$FARSI" "$HEBREW" ../fixtures/fonts/DejaVuSans.ttf "$BUILD_DIR" ||
   STATUS=$?
-for script in te fa he; do
+for script in te fa he titles; do
   python3 - "$BUILD_DIR/$script.pgm" "$OUT/shaping-$script.png" <<'EOF'
 import struct, sys, zlib
 data = open(sys.argv[1], "rb").read()

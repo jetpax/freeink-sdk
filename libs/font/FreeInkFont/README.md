@@ -23,8 +23,13 @@ the first FreeType-backed operation.
   the same values; a host drawing UI text should place it with a `Pen` too.
 - **`freeink::font::drawText`** (`DrawText.h`) — the one way a line of text is
   drawn: placed by a `Pen`, each glyph from the face the caller picks, laid by
-  the caller. `PageRenderer` draws a page's runs with it; a host's canvas should
-  draw its lines with it.
+  the caller. `PageRenderer` draws a page's runs with it.
+- **`freeink::font::drawLine`, `lineWidth`** (`TextLine.h`) — a host's line of
+  text in any script, set in a `FontChain` (its own face first, others for the
+  letters it lacks): split into runs of one direction (`Bidi.h`, the subset of
+  UAX #9 the book's layout uses too), put in the order they are seen, and each
+  shaped whole where its script needs it or drawn a letter at a time. Measured
+  as it is drawn. A host's canvas should draw and measure its lines with it.
 - **`freeink::font::blitGlyph`** (`GlyphBlit.h`) — lays a glyph on a byte-a-pixel
   frame (`GrayFrame`, turned to the page), clipped once and walked in the order
   the frame lies in memory, with the caller's blend.

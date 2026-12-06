@@ -41,6 +41,9 @@ class Pen {
     at_ += font.advance26_6(cp, sizePx, styleFlags);
   }
 
+  // On by an amount already in 64ths of a pixel: a shaped run's advances (TextLine.h)
+  void pass26_6(int32_t by) { at_ += by; }
+
   int32_t x() const { return pixels26_6(at_); }   // where the next letter would go, kerning aside
   int32_t at26_6() const { return at_; }
 

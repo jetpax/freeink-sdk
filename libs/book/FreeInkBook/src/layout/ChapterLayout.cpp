@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include <linebreak.h>
+#include <Bidi.h>
 #include <Pen.h>
 
 #include "epub/ImageProbe.h"
@@ -254,94 +255,24 @@ int32_t cjkCompression(uint32_t prev, uint32_t cp, uint16_t sizePx) {
 // --- Bidi (UAX #9 subset for book text) ---------------------------------------
 //
 // Hebrew-class RTL: strong-R runs, embedded LTR words/numbers, mirrored
-// brackets. Levels 0-2 cover real books (base direction + one embedding).
-// Arabic additionally gets contextual joining forms (see shapeArabic below).
+// brackets (FreeInkFont's Bidi.h, which a host's lines of text share). Levels
+// 0-2 cover real books (base direction + one embedding). Arabic additionally
+// gets contextual joining forms (see shapeArabic below).
 
-enum : uint8_t { kBidiL = 0, kBidiR = 1, kBidiEN = 2, kBidiNeutral = 3 };
+using font::bidiMirror;
 
-uint8_t bidiClass(uint32_t cp) {
-  if ((cp >= 0x0590 && cp <= 0x05FF) || (cp >= 0xFB1D && cp <= 0xFB4F)) return kBidiR;  // Hebrew
-  // Arabic-Indic and Farsi (extended Arabic-Indic) digits, and the Arabic decimal and thousands
-  // separators: numbers, read left to right in right-to-left text as European digits are
-  if ((cp >= 0x0660 && cp <= 0x066C) || (cp >= 0x06F0 && cp <= 0x06F9)) return kBidiEN;
-  if ((cp >= 0x0600 && cp <= 0x07BF) || (cp >= 0x08A0 && cp <= 0x08FF) ||
-      (cp >= 0xFB50 && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFF)) {
-    return kBidiR;  // Arabic block (reorder-only; no shaping)
-  }
-  if (cp >= '0' && cp <= '9') return kBidiEN;
-  if ((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || (cp >= 0x00C0 && cp <= 0x024F) ||
-      (cp >= 0x0370 && cp <= 0x058F) || (cp >= 0x0900 && cp <= 0x1FFF) || cp >= 0x2E80) {
-    return kBidiL;  // Latin/Greek/Cyrillic, the Indic and Southeast Asian scripts, CJK
-  }
-  return kBidiNeutral;
-}
-
-// Fills levels[byte] for every byte of text (continuation bytes copy their
-// lead). Returns true when the paragraph base direction is RTL (first strong
-// character is R). Levels: base 0/1; opposite-direction strong runs and
-// numbers inside RTL get base+1 (numbers in RTL → 2). Sets *hasArabic when
-// any codepoint needs joining analysis (shapeArabic).
+// The paragraph's levels (font::bidiLevels), and whether any of it needs Arabic's joining
+// (shapeArabic). True when the paragraph's direction is right to left.
 bool computeBidiLevels(const char* text, uint32_t len, uint8_t* levels, bool* hasArabic) {
-  // P2/P3: base = first strong.
-  bool baseRtl = false;
-  {
-    uint32_t i = 0;
-    while (i < len) {
-      uint32_t j = i;
-      const uint32_t cp = decodeUtf8(text, len, j);
-      const uint8_t cls = bidiClass(cp);
-      if (cls == kBidiR) { baseRtl = true; break; }
-      if (cls == kBidiL) break;
-      i = j;
-    }
-  }
-  const uint8_t base = baseRtl ? 1 : 0;
-  // First pass: strong/EN levels, neutrals marked 0xFF.
   uint32_t i = 0;
   while (i < len) {
-    const uint32_t start = i;
     const uint32_t cp = decodeUtf8(text, len, i);
-    if (cp >= kArabJoinLo && cp <= kArabJoinHi) *hasArabic = true;
-    const uint8_t cls = bidiClass(cp);
-    uint8_t level;
-    if (cls == kBidiR) level = 1;                       // R is always odd
-    else if (cls == kBidiL) level = base == 0 ? 0 : 2;  // L inside RTL embeds
-    else if (cls == kBidiEN) level = base == 0 ? 0 : 2; // numbers read LTR
-    else level = 0xFF;
-    for (uint32_t b = start; b < i; ++b) levels[b] = level;
+    if (cp >= kArabJoinLo && cp <= kArabJoinHi) {
+      *hasArabic = true;
+      break;
+    }
   }
-  // Second pass: neutrals take the surrounding level when both sides agree,
-  // else the base level (N1/N2 simplified).
-  uint32_t pos = 0;
-  uint8_t prev = base;
-  while (pos < len) {
-    if (levels[pos] != 0xFF) { prev = levels[pos]; ++pos; continue; }
-    uint32_t end = pos;
-    while (end < len && levels[end] == 0xFF) ++end;
-    uint8_t next = base;
-    if (end < len) next = levels[end];
-    const uint8_t fill = prev == next ? prev : base;
-    for (uint32_t b = pos; b < end; ++b) levels[b] = fill;
-    pos = end;
-  }
-  return baseRtl;
-}
-
-// UAX #9 L4: mirrored characters in RTL runs.
-uint32_t bidiMirror(uint32_t cp) {
-  switch (cp) {
-    case '(': return ')';
-    case ')': return '(';
-    case '[': return ']';
-    case ']': return '[';
-    case '{': return '}';
-    case '}': return '{';
-    case '<': return '>';
-    case '>': return '<';
-    case 0x00AB: return 0x00BB;  // « »
-    case 0x00BB: return 0x00AB;
-    default: return cp;
-  }
+  return font::bidiLevels(text, len, levels);
 }
 
 // UAX #9 L2 at character granularity: an odd-level segment's codepoints are

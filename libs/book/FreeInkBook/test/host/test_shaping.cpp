@@ -14,6 +14,7 @@
 
 #include <FreeInkBook.h>
 #include <FtFont.h>
+#include <TextLine.h>
 #include <TtfFont.h>
 #include <layout/ChapterLayout.h>
 #include <render/PageRenderer.h>
@@ -155,6 +156,66 @@ void layOut(Book& book, HostFileSource& source, const char* href, FontChain& fon
   if (rtl) CHECK(sink.rightmost >= kWidth - kMargin - 2);
 }
 
+// Titles, as a host's interface draws them (TextLine.h): a Latin face first, as an interface
+// font is, and the scripts' faces after it for the letters it lacks. Each is measured as it is
+// drawn, and keeps its letters; drawn one under another into a PGM to look at.
+void drawTitles(FontChain& chain, const char* out) {
+  static const char* const kTitles[] = {
+      "Crime and Punishment",
+      "\xd8\xb3\xd8\xb1\xd8\xa8\xd9\x84\xd9\x86\xd8\xaf\xdb\x8c \xd8\xa7\xdb\x8c\xd8\xb1\xd8\xa7\xd9\x86",  // سربلندی ایران
+      "Persia: \xd8\xb3\xd8\xb1\xd8\xa8\xd9\x84\xd9\x86\xd8\xaf\xdb\x8c (\xdb\xb1\xdb\xb4\xdb\xb0\xdb\xb3)",  // Persia: سربلندی (۱۴۰۳)
+      "\xd8\xaf\xd8\xa7\xd8\xb3\xd8\xaa\xd8\xa7\xd9\x86 EPUB \xd9\x81\xd8\xa7\xd8\xb1\xd8\xb3\xdb\x8c",  // داستان EPUB فارسی
+      "\xd7\xa1\xd7\x99\xd7\xa4\xd7\x95\xd7\xa8 \xd7\x91\xd7\xa2\xd7\x91\xd7\xa8\xd7\x99\xd7\xaa 2026",  // סיפור בעברית 2026
+      "\xe0\xb0\xa4\xe0\xb1\x86\xe0\xb0\xb2\xe0\xb1\x81\xe0\xb0\x97\xe0\xb1\x81 \xe0\xb0\x95\xe0\xb0\xa5",  // తెలుగు కథ
+      "\xd0\xa0\xd1\x83\xd1\x81\xd1\x81\xd0\xba\xd0\xb0\xd1\x8f \xd0\xb8\xd1\x81\xd1\x82\xd0\xbe\xd1\x80\xd0\xb8\xd1\x8f",  // Русская история
+  };
+  const int n = static_cast<int>(sizeof(kTitles) / sizeof(kTitles[0]));
+  const int line = 40;
+  std::vector<uint8_t> frame(kWidth * (line * n + 20), 0xFF);
+  const int height = line * n + 20;
+  for (int t = 0; t < n; ++t) {
+    const char* text = kTitles[t];
+    const uint32_t len = static_cast<uint32_t>(std::strlen(text));
+    const int32_t width = freeink::font::lineWidth(chain, text, len, kSize);
+    CHECK(width > 0 && width < kWidth);
+    int32_t lo = kWidth, hi = 0;
+    const int32_t end = freeink::font::drawLine(
+        chain, kMargin, 30 + t * line, text, len, kSize,
+        [&](const freeink::font::GlyphBitmap& g, int32_t left, int32_t top) {
+          for (int y = 0; y < g.height; ++y) {
+            for (int x = 0; x < g.width; ++x) {
+              const int px = left + x, py = top + y;
+              if (px < 0 || py < 0 || px >= kWidth || py >= height) continue;
+              const uint8_t c = g.pixels[y * g.width + x];
+              if (c == 0) continue;
+              uint8_t& p = frame[py * kWidth + px];
+              p = static_cast<uint8_t>(p * (255 - c) / 255);
+              if (px < lo) lo = px;
+              if (px > hi) hi = px;
+            }
+          }
+        });
+    // Measured as drawn, and the ink inside it
+    CHECK(end - kMargin == width);
+    CHECK(lo >= kMargin - 3);
+    CHECK(hi <= kMargin + width + 3);
+    std::printf("  title %d: %d px\n", t, width);
+  }
+  // Every letter of them has a face: none is drawn as nothing
+  for (int t = 0; t < n; ++t) {
+    const char* text = kTitles[t];
+    const uint32_t len = static_cast<uint32_t>(std::strlen(text));
+    for (uint32_t at = 0; at < len;) {
+      const uint32_t cp = freeink::font::nextCodepoint(text, len, at);
+      CHECK(chain.covers(cp));
+    }
+  }
+  FILE* f = std::fopen(out, "wb");
+  std::fprintf(f, "P5\n%d %d\n255\n", kWidth, height);
+  std::fwrite(frame.data(), 1, frame.size(), f);
+  std::fclose(f);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -206,6 +267,15 @@ int main(int argc, char** argv) {
   he.add(&latinFace);
   std::snprintf(out, sizeof out, "%s/he.pgm", outDir);
   layOut(book, source, "OEBPS/he.xhtml", he, "he", out, true);
+
+  // An interface's titles: the Latin face first, then each script's
+  FontChain titles;
+  titles.add(&latinFace);
+  titles.add(&faRegular);
+  titles.add(&teRegular);
+  titles.add(&heRegular);
+  std::snprintf(out, sizeof out, "%s/titles.pgm", outDir);
+  drawTitles(titles, out);
 
   std::printf("%d checks, %d failed\n", checks, failures);
   return failures == 0 ? 0 : 1;
