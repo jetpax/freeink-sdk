@@ -462,10 +462,11 @@ void testOmnibus() {
   std::printf("  omnibus build: scratch high water %zu B, parse high water %zu B\n",
               buildScratch.highWater(), parseArena.highWater());
   // The stored-stylesheet section parses CSS into a CssStylesheetBuilder whose
-  // rule array (kMaxRules) is a transient ~16 KB draw from the build scratch,
-  // so the omnibus peak sits a little above the pre-v2 80 KB. Still well under
-  // the 96 KB ideal records arena BookPaginator::buildCatalog allocates.
-  CHECK(buildScratch.highWater() < 88 * 1024);
+  // rule array (kMaxRules) is a transient ~26 KB draw from the build scratch
+  // (v3 rules carry their descendant chains), so the omnibus peak sits above
+  // the pre-v2 80 KB, under the 96 KB ideal records arena
+  // BookPaginator::buildCatalog allocates.
+  CHECK(buildScratch.highWater() < 96 * 1024);
   CHECK(parseArena.highWater() < 52 * 1024);
 
   size_t resident = 0;

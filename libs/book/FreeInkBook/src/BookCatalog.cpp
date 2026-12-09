@@ -26,7 +26,8 @@ namespace {
 // v2: added the stored stylesheet section (compacted CssRule array), so open()
 // never re-parses CSS from the container. Existing v1 catalog.fibc files read
 // as Stale and rebuild.
-constexpr uint32_t kCatalogVersion = 2;
+// v3: CssRule carries its descendant chain's ancestors.
+constexpr uint32_t kCatalogVersion = 3;
 constexpr uint32_t kMagic = 0x43424946u;  // 'F''I''B''C' little-endian
 constexpr uint32_t kNoOffset = 0xFFFFFFFFu;
 constexpr uint16_t kNoSpine16 = 0xFFFFu;
@@ -1109,7 +1110,7 @@ BookStatus BookCatalog::build(BookSource& source, CacheStorage& cache, Arena& sc
   // store the resulting POD CssRule array, so open() loads rules resident and
   // never re-parses CSS from the container -- the parse was the only source of
   // per-open nondeterminism in the layout generation hash. The builder's rule
-  // array lives in scratch (~14 KB worst case at kMaxRules); each sheet's
+  // array lives in scratch (~26 KB worst case at kMaxRules); each sheet's
   // inflate stream uses the parse arena and is released between sheets.
   const uint32_t cssRulesOff = writer.offset();
   uint32_t cssRuleCount = 0;

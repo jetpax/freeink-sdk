@@ -49,6 +49,10 @@ struct LayoutParams {
   bool embeddedStyles = true;                    // honor chapter <style> blocks
   bool focusReading = false;                     // bold each word's first ~45% (fixation aid)
   const CssStylesheet* stylesheet = nullptr;     // book CSS (optional)
+  // Chapter <style> blocks leave the body's alignment and size to the reader
+  // (CssStylesheetBuilder::setReaderOwnsBody); a host building `stylesheet`
+  // sets the same on its builder.
+  bool readerOwnsBody = false;
   const Hyphenator* hyphenator = nullptr;        // soft hyphenation (optional)
 
   // Begin pages at a place deep in the chapter instead of at its start: the

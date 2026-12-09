@@ -574,8 +574,11 @@ void testCssUnit() {
   CHECK(h1.align == TextAlign::Justify);
   CHECK_EQ(h1.sizePct, 150);
 
-  // "div > p" matches its rightmost simple selector (p).
-  CHECK_EQ(cascadeFor(sheet, "p", nullptr, nullptr).styleItalic, 1);
+  // "div > p" needs a div around the p.
+  CHECK_EQ(cascadeFor(sheet, "p", nullptr, nullptr).styleItalic, -1);
+  CssElement div;
+  cssElementFor(&div, "div", nullptr);
+  CHECK_EQ(cascadeFor(sheet, "p", nullptr, nullptr, &div, 1).styleItalic, 1);
 
   const CssDecl inlineDecl = parseInlineStyle("font-weight:bold; font-size: 2em");
   CssDecl withInline = cascadeFor(sheet, "p", "big", &inlineDecl);
@@ -589,6 +592,69 @@ void testCssUnit() {
   CHECK_EQ(longFrac.sizePct, 116);
   CHECK_EQ(longFrac.marginTopPct, 83);
   CHECK_EQ(longFrac.textIndentPct, 150);
+}
+
+// Class, element.class and descendant chains, as Vermicell and Standard
+// Ebooks write them; and the reader owning body alignment and size.
+void testCssChains() {
+  static uint8_t buf[48 * 1024];
+  Arena arena(buf, sizeof(buf));
+  CssStylesheetBuilder builder;
+  CHECK(builder.begin(arena));
+  builder.setReaderOwnsBody(true);
+  const char css[] =
+      "body { font-size: 90%; text-align: justify }\n"
+      "p { text-indent: 1em; text-align: justify }\n"
+      ".heading-like { font-weight: bold }\n"
+      ".verse p { text-align: left; text-indent: 0 }\n"
+      "p.note { font-style: italic }\n"
+      "div.a section .b p { font-size: 200% }\n"        // four steps: kept
+      "div.a section .b .c p { font-size: 300% }\n"     // five: dropped
+      "h2 + p, p:first-child, [epub|type~=\"z3998:poem\"] p { text-indent: 9em }\n"
+      "blockquote > p { margin-left: 2em }\n"
+      ".center { text-align: center }\n";
+  builder.addText(css, sizeof(css) - 1);
+  const CssStylesheet sheet = builder.finish();
+
+  CssElement body, verse, div, a, section, b, bq;
+  cssElementFor(&body, "body", nullptr);
+  cssElementFor(&verse, "div", "verse x");
+  cssElementFor(&div, "div", nullptr);
+  cssElementFor(&a, "div", "a");
+  cssElementFor(&section, "section", nullptr);
+  cssElementFor(&b, "div", "b");
+  cssElementFor(&bq, "blockquote", nullptr);
+
+  // Plain p: the reader's alignment and size; the book's indent; no stray
+  // rule from a chain or a sibling selector.
+  CssDecl p = cascadeFor(sheet, "p", nullptr, nullptr, &body, 1);
+  CHECK(p.align == TextAlign::Reader);
+  CHECK_EQ(p.textIndentPct, 100);
+  CHECK_EQ(p.sizePct, 0);
+  CHECK_EQ(p.marginLeftPct, -1);
+  CHECK(cascadeFor(sheet, "body", nullptr, nullptr).sizePct == 0);
+
+  // .class
+  CHECK_EQ(cascadeFor(sheet, "p", "heading-like", nullptr, &body, 1).weightBold, 1);
+  CHECK_EQ(cascadeFor(sheet, "div", "x heading-like", nullptr, &body, 1).weightBold, 1);
+  // element.class, and not on another element
+  CHECK_EQ(cascadeFor(sheet, "p", "note", nullptr, &body, 1).styleItalic, 1);
+  CHECK_EQ(cascadeFor(sheet, "span", "note", nullptr, &body, 1).styleItalic, -1);
+  // .class descendant: left beats justify, indent beats p's
+  const CssElement inVerse[] = {body, verse, div};
+  CssDecl vp = cascadeFor(sheet, "p", nullptr, nullptr, inVerse, 3);
+  CHECK(vp.align == TextAlign::Left);
+  CHECK_EQ(vp.textIndentPct, 0);
+  // child as descendant
+  const CssElement inBq[] = {body, bq};
+  CHECK_EQ(cascadeFor(sheet, "p", nullptr, nullptr, inBq, 2).marginLeftPct, 200);
+  // a four-step chain, steps in order only
+  const CssElement deep[] = {body, a, div, section, b};
+  CHECK_EQ(cascadeFor(sheet, "p", nullptr, nullptr, deep, 5).sizePct, 200);
+  const CssElement outOfOrder[] = {body, section, a, b};
+  CHECK_EQ(cascadeFor(sheet, "p", nullptr, nullptr, outOfOrder, 4).sizePct, 0);
+  // centre is the book's, even with the reader owning the body
+  CHECK(cascadeFor(sheet, "p", "center", nullptr, &body, 1).align == TextAlign::Center);
 }
 
 // Builds the fixture book's stylesheet the way an app would: every manifest
@@ -1020,7 +1086,7 @@ void testWidowOrphan() {
 
   FakeFont font;
   LayoutParams params = stickyParams(font);
-  static uint8_t sheetBuf[24 * 1024];
+  static uint8_t sheetBuf[48 * 1024];
   Arena sheetArena(sheetBuf, sizeof(sheetBuf));
   CssStylesheetBuilder builder;
   CHECK(builder.begin(sheetArena));
@@ -2034,6 +2100,7 @@ int main(int argc, char** argv) {
   testSplitParseArena();
   testChapterLayoutSession();
   testCssUnit();
+  testCssChains();
   testStyledChapter();
   testInlineFontSizes();
   testInlineSizesKeepLineGrid();

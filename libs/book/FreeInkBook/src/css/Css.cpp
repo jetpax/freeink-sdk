@@ -233,6 +233,66 @@ bool parseSimpleSelector(const char* sel, uint32_t len, uint32_t* elemHash,
   return i == len;  // anything left over is unsupported
 }
 
+const uint32_t kHashP = fnv1a("p", 1);
+const uint32_t kHashBody = fnv1a("body", 4);
+const uint32_t kHashHtml = fnv1a("html", 4);
+
+// Parses a selector chain ("div.verse > p") into `rule`'s subject and
+// ancestors. Returns false for anything we would match wrongly: sibling
+// combinators, unsupported simple selectors, or a chain too long to keep.
+bool parseSelectorChain(const char* s, const char* end, CssRule* rule) {
+  CssSimpleSelector steps[kCssMaxAncestors + 1];
+  uint32_t count = 0;
+  const char* p = s;
+  for (;;) {
+    while (p < end && (isSpace(*p) || *p == '>')) ++p;
+    if (p >= end) break;
+    if (*p == '+' || *p == '~') return false;
+    const char* start = p;
+    while (p < end && !isSpace(*p) && *p != '>' && *p != '+' && *p != '~') ++p;
+    CssSimpleSelector step;
+    if (!parseSimpleSelector(start, static_cast<uint32_t>(p - start), &step.elemHash,
+                             &step.classHash)) {
+      return false;
+    }
+    const bool any = step.elemHash == 0 && step.classHash == 0;
+    if (any && p < end) continue;  // "* p": inside anything is inside the document
+    if (count == kCssMaxAncestors + 1) return false;
+    steps[count++] = step;
+  }
+  if (count == 0) return false;
+  rule->elemHash = steps[count - 1].elemHash;
+  rule->classHash = steps[count - 1].classHash;
+  rule->ancestorCount = static_cast<uint8_t>(count - 1);
+  for (uint32_t i = 0; i < kCssMaxAncestors; ++i) {
+    rule->ancestors[i] = i + 1 < count ? steps[count - 2 - i] : CssSimpleSelector{0, 0};
+  }
+  return true;
+}
+
+bool hasClass(const uint32_t* hashes, uint32_t count, uint32_t classHash) {
+  for (uint32_t c = 0; c < count; ++c) {
+    if (hashes[c] == classHash) return true;
+  }
+  return false;
+}
+
+bool stepMatches(const CssSimpleSelector& step, const CssElement& e) {
+  if (step.elemHash != 0 && step.elemHash != e.elemHash) return false;
+  return step.classHash == 0 || hasClass(e.classHashes, e.classCount, step.classHash);
+}
+
+// Classes then elements, over the whole chain.
+uint32_t specificity(const CssRule& rule) {
+  uint32_t classes = rule.classHash != 0 ? 1 : 0;
+  uint32_t elems = rule.elemHash != 0 ? 1 : 0;
+  for (uint32_t i = 0; i < rule.ancestorCount; ++i) {
+    if (rule.ancestors[i].classHash != 0) ++classes;
+    if (rule.ancestors[i].elemHash != 0) ++elems;
+  }
+  return classes * 256 + elems;
+}
+
 }  // namespace
 
 void CssDecl::applyOver(const CssDecl& over) {
@@ -252,9 +312,10 @@ void CssDecl::applyOver(const CssDecl& over) {
   if (over.vertAlign >= 0) vertAlign = over.vertAlign;
 }
 
-bool CssStylesheetBuilder::begin(Arena& arena) {
+bool CssStylesheetBuilder::begin(Arena& arena, uint16_t maxRules) {
   arena_ = &arena;
-  rules_ = arena.allocArray<CssRule>(kMaxRules);
+  maxRules_ = maxRules < kMaxRules ? maxRules : kMaxRules;
+  rules_ = arena.allocArray<CssRule>(maxRules_);
   ruleCount_ = 0;
   skippedSheets_ = 0;
   contentHash_ = 2166136261u;
@@ -305,27 +366,29 @@ void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
     CssDecl decl;
     parseDeclarations(declStart, static_cast<uint32_t>(declEnd - declStart), &decl);
 
-    // One rule per selector in the comma list; the rightmost simple selector
-    // of each descendant chain is what we match.
+    // One rule per selector in the comma list, each a chain of simple
+    // selectors; a chain we can't match exactly is dropped.
     const char* s = selStart;
     while (s < selEnd) {
       const char* comma = static_cast<const char*>(memchr(s, ',', selEnd - s));
       const char* end = comma != nullptr ? comma : selEnd;
-      // Trim and take the last whitespace-separated token.
-      const char* tokEnd = end;
-      while (tokEnd > s && isSpace(tokEnd[-1])) --tokEnd;
-      const char* tokStart = tokEnd;
-      while (tokStart > s && !isSpace(tokStart[-1]) && tokStart[-1] != '>' &&
-             tokStart[-1] != '+' && tokStart[-1] != '~') {
-        --tokStart;
-      }
-      uint32_t elemHash = 0;
-      uint32_t classHash = 0;
-      if (tokEnd > tokStart &&
-          parseSimpleSelector(tokStart, static_cast<uint32_t>(tokEnd - tokStart), &elemHash,
-                              &classHash) &&
-          ruleCount_ < kMaxRules) {
-        rules_[ruleCount_++] = CssRule{elemHash, classHash, decl};
+      CssRule rule;
+      if (ruleCount_ < maxRules_ && parseSelectorChain(s, end, &rule)) {
+        rule.decl = decl;
+        if (readerOwnsBody_) {
+          const bool bare = rule.classHash == 0 && rule.ancestorCount == 0;
+          if (rule.decl.align == TextAlign::Justify ||
+              (bare && rule.decl.align == TextAlign::Left)) {
+            rule.decl.align = TextAlign::Reader;
+          }
+          if (bare && rule.decl.sizePct != 0 &&
+              (rule.elemHash == kHashP || rule.elemHash == kHashBody ||
+               rule.elemHash == kHashHtml)) {
+            rule.decl.sizePct = 0;
+            rule.decl.sizeRootRelative = false;
+          }
+        }
+        rules_[ruleCount_++] = rule;
       }
       s = comma != nullptr ? comma + 1 : selEnd;
     }
@@ -379,47 +442,71 @@ CssDecl parseInlineStyle(const char* text) {
   return decl;
 }
 
-CssDecl cascadeFor(const CssStylesheet& sheet, const char* elementLocalName,
-                   const char* classAttr, const CssDecl* inlineDecl) {
-  const uint32_t elemHash =
-      elementLocalName != nullptr
-          ? fnv1a(elementLocalName, static_cast<uint32_t>(strlen(elementLocalName)))
-          : 0;
-
-  // Hash each class token once (books rarely use more than a few).
-  uint32_t classHashes[8];
-  uint32_t classCount = 0;
-  if (classAttr != nullptr) {
-    const char* p = classAttr;
-    while (*p != '\0' && classCount < 8) {
-      while (*p != '\0' && isSpace(*p)) ++p;
-      const char* start = p;
-      while (*p != '\0' && !isSpace(*p)) ++p;
-      if (p > start) classHashes[classCount++] = fnv1a(start, static_cast<uint32_t>(p - start));
+void cssElementFor(CssElement* out, const char* elementLocalName, const char* classAttr) {
+  out->elemHash = elementLocalName != nullptr
+                      ? fnv1a(elementLocalName, static_cast<uint32_t>(strlen(elementLocalName)))
+                      : 0;
+  out->classCount = 0;
+  if (classAttr == nullptr) return;
+  const char* p = classAttr;
+  while (*p != '\0' && out->classCount < kCssMaxClasses) {
+    while (*p != '\0' && isSpace(*p)) ++p;
+    const char* start = p;
+    while (*p != '\0' && !isSpace(*p)) ++p;
+    if (p > start) {
+      out->classHashes[out->classCount++] = fnv1a(start, static_cast<uint32_t>(p - start));
     }
   }
+}
+
+CssDecl cascadeFor(const CssStylesheet& sheet, const char* elementLocalName,
+                   const char* classAttr, const CssDecl* inlineDecl,
+                   const CssElement* ancestors, uint32_t ancestorCount) {
+  CssElement self;
+  cssElementFor(&self, elementLocalName, classAttr);
 
   auto ruleMatches = [&](const CssRule& rule) {
-    if (rule.elemHash != 0 && rule.elemHash != elemHash) return false;
-    if (rule.classHash != 0) {
-      for (uint32_t c = 0; c < classCount; ++c) {
-        if (classHashes[c] == rule.classHash) return true;
-      }
-      return false;
+    if (rule.elemHash == 0 && rule.classHash == 0 && rule.ancestorCount == 0) {
+      return false;  // reject the empty selector
     }
-    return rule.elemHash != 0 || rule.classHash != 0;  // reject the empty selector
+    if (!stepMatches(CssSimpleSelector{rule.elemHash, rule.classHash}, self)) return false;
+    // Each ancestor step, nearest first, must match an open element further
+    // out than the one before it matched.
+    uint32_t next = ancestorCount;
+    for (uint32_t a = 0; a < rule.ancestorCount; ++a) {
+      bool found = false;
+      while (next > 0) {
+        --next;
+        if (stepMatches(rule.ancestors[a], ancestors[next])) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) return false;
+    }
+    return true;
   };
 
-  CssDecl out;
-  // Specificity passes: element-only, class-only, element+class, inline.
-  for (int pass = 0; pass < 3; ++pass) {
-    for (uint16_t r = 0; r < sheet.ruleCount; ++r) {
-      const CssRule& rule = sheet.rules[r];
-      const int spec = rule.classHash != 0 ? (rule.elemHash != 0 ? 2 : 1) : 0;
-      if (spec != pass || !ruleMatches(rule)) continue;
-      out.applyOver(rule.decl);
+  // The matching rules, applied in specificity then document order.
+  constexpr uint32_t kMaxMatches = 64;
+  uint16_t matched[kMaxMatches];
+  uint32_t specs[kMaxMatches];
+  uint32_t matchCount = 0;
+  for (uint16_t r = 0; r < sheet.ruleCount && matchCount < kMaxMatches; ++r) {
+    const CssRule& rule = sheet.rules[r];
+    if (!ruleMatches(rule)) continue;
+    const uint32_t spec = specificity(rule);
+    uint32_t at = matchCount++;
+    while (at > 0 && specs[at - 1] > spec) {  // stable insertion
+      matched[at] = matched[at - 1];
+      specs[at] = specs[at - 1];
+      --at;
     }
+    matched[at] = r;
+    specs[at] = spec;
   }
+  CssDecl out;
+  for (uint32_t m = 0; m < matchCount; ++m) out.applyOver(sheet.rules[matched[m]].decl);
   if (inlineDecl != nullptr) out.applyOver(*inlineDecl);
   return out;
 }

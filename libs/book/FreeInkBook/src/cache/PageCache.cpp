@@ -64,7 +64,9 @@ static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t
 // Bump when layout BEHAVIOR changes without a format change (ligatures,
 // breaking rules, spacing math) — stale caches would otherwise render with
 // mismatched widths after a firmware update.
-constexpr uint32_t kLayoutRevision = 10;  // 10: FtFont::ligature() now folds ff/fi/fl/ffi/ffl via GSUB
+constexpr uint32_t kLayoutRevision = 11;  // 11: CSS descendant chains match their ancestors
+                                          // (".verse p" was matched as every "p")
+                                          // (10: FtFont::ligature() now folds ff/fi/fl/ffi/ffl via GSUB
                                           // (previously always 0, unlike TtfFont's own check)
                                           // (9: uniform per-paragraph line grid (CrossPoint parity),
                                           //  8: inline CSS sizes/margins + line box sizing,
@@ -87,6 +89,7 @@ uint32_t layoutGenerationHash(const LayoutParams& params, uint32_t fontFingerpri
   hash = hashMix(hash, static_cast<uint32_t>(params.defaultAlign));
   hash = hashMix(hash, static_cast<uint32_t>(params.lineSpacingPct) << 16 | params.paragraphSpacingPct);
   hash = hashMix(hash, params.embeddedStyles ? 1u : 0u);
+  hash = hashMix(hash, params.readerOwnsBody ? 1u : 0u);
   hash = hashMix(hash, params.focusReading ? 1u : 0u);
   hash = hashMix(hash, static_cast<uint32_t>(params.orphanLines) << 8 | params.widowLines);
   hash = hashMix(hash, params.stylesheet != nullptr ? params.stylesheet->contentHash : 0);

@@ -55,6 +55,7 @@ constexpr uint16_t kMaxImagesPerPage = 8;
 constexpr uint16_t kMaxLinksPerPage = 16;
 constexpr uint8_t kMaxLinksPerPar = 6;
 constexpr uint32_t kStyleTextCap = 3 * 1024;
+constexpr uint16_t kMaxChapterRules = 64;   // a chapter's <style> rules
 constexpr uint16_t kMaxProbedImages = 96;
 #elif FREEINK_BOOK_PROFILE == FREEINK_BOOK_PROFILE_LARGE
 constexpr uint32_t kParTextCap = 16384;
@@ -67,6 +68,7 @@ constexpr uint16_t kMaxImagesPerPage = 24;
 constexpr uint16_t kMaxLinksPerPage = 48;
 constexpr uint8_t kMaxLinksPerPar = 12;
 constexpr uint32_t kStyleTextCap = 24 * 1024;
+constexpr uint16_t kMaxChapterRules = 512;
 constexpr uint16_t kMaxProbedImages = 512;
 #else
 constexpr uint32_t kParTextCap = 8192;
@@ -79,6 +81,7 @@ constexpr uint16_t kMaxImagesPerPage = 16;
 constexpr uint16_t kMaxLinksPerPage = 24;
 constexpr uint8_t kMaxLinksPerPar = 8;
 constexpr uint32_t kStyleTextCap = 12 * 1024;  // chapter-embedded <style> blocks
+constexpr uint16_t kMaxChapterRules = 192;  // their rules
 constexpr uint16_t kMaxProbedImages = 256;
 #endif
 
@@ -660,7 +663,8 @@ class LayoutEngine : public XmlHandler {
     // allocated *after* init() runs. Releasing per-page copies from the
     // shared arena would free the decompressor out from under the reader.
     styleText_ = static_cast<char*>(scratch_.alloc(kStyleTextCap, 1));
-    chapterCssOk_ = styleText_ != nullptr && chapterBuilder_.begin(scratch_);
+    chapterCssOk_ = styleText_ != nullptr && chapterBuilder_.begin(scratch_, kMaxChapterRules);
+    chapterBuilder_.setReaderOwnsBody(params_.readerOwnsBody);
     void* pageBlock = scratch_.alloc(kPageArenaCap, alignof(max_align_t));
     if (kShaping && (shapedAdv_ == nullptr || shapedFace_ == nullptr || shapeBuf_ == nullptr || glyphBuf_ == nullptr)) {
       return false;
@@ -700,13 +704,14 @@ class LayoutEngine : public XmlHandler {
       inBody_ = true;
       // Books style body{} heavily (font-size, text-align); apply it as the
       // root of the element stack.
+      const char* bodyCls = attrLocal(atts, "class");
       if (params_.stylesheet != nullptr) {
         CssDecl bodyDecl = elementDefaults("body");
-        bodyDecl.applyOver(cascadeFor(*params_.stylesheet, "body", attrLocal(atts, "class"),
-                                      nullptr));
+        bodyDecl.applyOver(cascadeFor(*params_.stylesheet, "body", bodyCls, nullptr));
         pushState(bodyDecl);
         latchParagraphFromStack();
       }
+      openElement(local, bodyCls);  // for "body.x p" and ".x p" chains
       return;
     }
     ++depth_;
@@ -723,13 +728,14 @@ class LayoutEngine : public XmlHandler {
     }
     const char* cls = attrLocal(atts, "class");
     if (params_.stylesheet != nullptr) {
-      decl.applyOver(cascadeFor(*params_.stylesheet, local, cls, nullptr));
+      decl.applyOver(cascadeFor(*params_.stylesheet, local, cls, nullptr, elems_, elemCount_));
     }
     if (chapterSheet_.ruleCount > 0) {
-      decl.applyOver(cascadeFor(chapterSheet_, local, cls, nullptr));
+      decl.applyOver(cascadeFor(chapterSheet_, local, cls, nullptr, elems_, elemCount_));
     }
     if (hasInline) decl.applyOver(inlineDecl);
     pushState(decl);
+    openElement(local, cls);
     if (decl.marginLeftPct >= 0) {
       pendingMarginRootPct_ += static_cast<uint32_t>(currentSizePct()) *
                                static_cast<uint16_t>(decl.marginLeftPct) / 100;
@@ -800,6 +806,7 @@ class LayoutEngine : public XmlHandler {
     if (depth_ > 0) --depth_;
     if (!inBody_ || suppress_ > 0) return;
     popState();
+    closeElement();
     if (strcmp(local, "a") == 0 && currentLink_ != 0) {
       currentLink_ = 0;
       noteStyleChange();
@@ -908,13 +915,35 @@ class LayoutEngine : public XmlHandler {
       if (decl.vertAlign == 1) next.flags |= StyleSuperscript;
       if (decl.vertAlign == 2) next.flags |= StyleSubscript;
     }
-    if (decl.align != TextAlign::Inherit) next.align = decl.align;
+    if (decl.align == TextAlign::Reader) {
+      next.align = params_.defaultAlign;
+    } else if (decl.align != TextAlign::Inherit) {
+      next.align = decl.align;
+    }
     if (decl.textIndentPct >= 0) next.textIndentPct = decl.textIndentPct;
     if (decl.displayNone == 1) next.displayNone = true;
     if (stackTop_ + 1 < kMaxElemDepth) {
       stack_[++stackTop_] = next;
     } else {
       ++stackOverflow_;  // deeper levels inherit the top unchanged
+    }
+  }
+
+  // The open elements, outermost first, for descendant selectors. Deeper
+  // levels than fit are counted, so the stack stays in step.
+  void openElement(const char* local, const char* cls) {
+    if (elemCount_ < kMaxElemDepth) {
+      cssElementFor(&elems_[elemCount_++], local, cls);
+    } else {
+      ++elemOverflow_;
+    }
+  }
+
+  void closeElement() {
+    if (elemOverflow_ > 0) {
+      --elemOverflow_;
+    } else if (elemCount_ > 0) {
+      --elemCount_;
     }
   }
 
@@ -1964,6 +1993,9 @@ class LayoutEngine : public XmlHandler {
 
   ElemState stack_[kMaxElemDepth];
   uint8_t stackTop_ = 0;
+  CssElement elems_[kMaxElemDepth];
+  uint8_t elemCount_ = 0;
+  uint16_t elemOverflow_ = 0;
   int stackOverflow_ = 0;
   int depth_ = 0;
   int suppress_ = 0;
