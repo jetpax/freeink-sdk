@@ -315,7 +315,9 @@ void FtFont::deinit() {
   lastInitFailure_ = InitFailure::None;
   lastInitError_ = 0;
   size26_6_ = 0;
-  for (SideDeltas& s : sides_) s = {};
+  fontFree(sidesMany_);
+  sidesMany_ = nullptr;
+  clearSides();
   obliqueShear_ = false;
   options_ = RenderOptions{};
   freeMonoBuffer();
@@ -461,7 +463,11 @@ bool FtFont::finishInit(const uint16_t sizePx, const int weight, const bool ital
   auto face = static_cast<FT_Face>(face_);
   applyVariation(weight, italic);
   size26_6_ = 0;
-  for (SideDeltas& s : sides_) s = {};
+  if (face->num_glyphs > kManyGlyphs && sidesMany_ == nullptr) {
+    // Without room for it, the 64 serve, slowly
+    sidesMany_ = static_cast<SideDeltas*>(fontAlloc(sizeof(SideDeltas) * kSideSlotsMany));
+  }
+  clearSides();
   if (!ensureSize26_6(uint32_t(sizePx) * 64u)) {
     lastInitFailure_ = InitFailure::SetSize;
     lastInitError_ = lastGlyphError_;
@@ -739,8 +745,17 @@ int32_t FtFont::kerningGlyphs26_6(const GlyphId left, const GlyphId right, const
   return fitted(int32_t(std::clamp<FT_Long>(FT_MulFix(funits, face->size->metrics.x_scale), INT32_MIN, INT32_MAX)));
 }
 
+void FtFont::clearSides() {
+  for (SideDeltas& s : sides_) s = {};
+  if (sidesMany_ != nullptr) {
+    for (uint32_t i = 0; i < kSideSlotsMany; ++i) sidesMany_[i] = {};
+  }
+}
+
 FtFont::SideDeltas FtFont::sideDeltas(const GlyphId glyph, const uint32_t pixelSize26_6) {
-  SideDeltas& slot = sides_[(glyph * 31u + (pixelSize26_6 >> 6)) % (sizeof(sides_) / sizeof(sides_[0]))];
+  const uint32_t at = glyph * 31u + (pixelSize26_6 >> 6);
+  SideDeltas& slot = sidesMany_ != nullptr ? sidesMany_[at % kSideSlotsMany]
+                                           : sides_[at % (sizeof(sides_) / sizeof(sides_[0]))];
   if (slot.size != pixelSize26_6 || slot.glyph != glyph) {
     slot = {};
     if (!loadGlyph(glyph, pixelSize26_6)) return slot;

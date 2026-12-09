@@ -148,6 +148,9 @@ class FtFont : public RasterFont {
   void deinit();
 
   bool hasGlyph(uint32_t codepoint) const override;
+  // Whether the face has thousands of letters, as a Japanese, Chinese or Korean one has: a cache
+  // made for an alphabet's is too small for it
+  bool manyGlyphs() const { return sidesMany_ != nullptr; }
 
   // Generic low-level access for renderers that cache glyph IDs or need
   // fractional pixel sizes. A zero glyph ID is always missing. Bitmap data is
@@ -247,14 +250,22 @@ class FtFont : public RasterFont {
   void applyVariation(int weight, bool italic);
   bool ensureSize26_6(uint32_t pixelSize26_6);
   // What fitting a glyph to whole pixels moved its left and right sides by (FreeType's lsb_delta
-  // and rsb_delta), in 64ths: kept for the glyphs last asked of, as kerning asks for both of a pair
+  // and rsb_delta), in 64ths: kept for the glyphs last asked of, as kerning asks for both of a pair.
+  // Each one not kept is a glyph loaded and hinted. An alphabet's letters fit the 64 here; a face
+  // of thousands of letters (Japanese, Chinese, Korean), whose chapter has a thousand different
+  // ones, gets kSideSlotsMany of its own (sidesMany_), or it loaded two glyphs for nearly every
+  // pair of letters laid out
   struct SideDeltas {
     uint32_t size = 0;
     GlyphId glyph = 0;
     int8_t left = 0, right = 0;
   };
   SideDeltas sideDeltas(GlyphId glyph, uint32_t pixelSize26_6);
+  void clearSides();
+  static constexpr long kManyGlyphs = 4096;       // a face with more has sidesMany_
+  static constexpr uint32_t kSideSlotsMany = 4096;
   SideDeltas sides_[64];
+  SideDeltas* sidesMany_ = nullptr;
   bool prepareLoad();
   bool loadGlyph(GlyphId glyph, uint32_t pixelSize26_6);
   void applyGlobalProperties() const;  // FT_Property_Set, called right before each FT_Load_Glyph
