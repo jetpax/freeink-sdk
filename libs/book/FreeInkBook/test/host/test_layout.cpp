@@ -1914,8 +1914,9 @@ void testKoreanSpacing() {
     CHECK_EQ(firstLineEdge, params.pageWidth - params.marginRight);
   }
 
-  // 3. "ko-keep-all": intra-word syllable breaks demoted — lines break at
-  //    spaces only, so they end well short of where normal mode fills to.
+  // 3. "ko-keep-all": intra-word syllable breaks demoted, kept for need. Words of 20 syllables
+  //    (320 px) leave a line breaking at its last space 112 px short, past an em and a half,
+  //    so the third word breaks between syllables and the line fills, as normal mode's does.
   {
     char word[256] = "";
     for (int i = 0; i < 4; ++i)
@@ -1939,7 +1940,29 @@ void testKoreanSpacing() {
       }
     }
     CHECK(maxEdge[0] > 700);  // normal: syllable breaks fill the measure
-    CHECK(maxEdge[1] < 700);  // keep-all: whole words wrap to the next line
+    CHECK(maxEdge[1] > 700);  // keep-all: a long word breaks too, where the line would gape
+  }
+
+  // 3b. "ko-keep-all" with words of 23 syllables (368 px): two to a line leave less than an
+  //     em and a half, so each line breaks at its space and holds two whole words, 46 syllables.
+  {
+    char word[256] = "";
+    for (int i = 0; i < 23; ++i) std::strcat(word, "\xEA\xB0\x80");  // 가
+    char text[4096] = "";
+    for (int i = 0; i < 6; ++i) {
+      std::strcat(text, word);
+      std::strcat(text, " ");
+    }
+    LayoutParams params = stickyParams(font);
+    params.language = "ko-keep-all";
+    CjRunSink sink;
+    CHECK(layoutTxt("korean3b.txt", text, params, sink));
+    const int16_t firstY = sink.count > 0 ? sink.runs[0].y : -1;
+    uint32_t firstLineSyllables = 0;
+    for (uint32_t i = 0; i < sink.count && sink.runs[i].y == firstY; ++i)
+      for (const char* c = sink.runs[i].text; *c; ++c)
+        if (static_cast<uint8_t>(*c) == 0xEA) ++firstLineSyllables;
+    CHECK_EQ(firstLineSyllables, 46u);
   }
 }
 

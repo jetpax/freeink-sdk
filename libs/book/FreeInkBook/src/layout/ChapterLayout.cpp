@@ -203,6 +203,10 @@ bool isLatinWordChar(uint32_t cp) {
 // between syllables but justifies at word spaces, and attaches particles
 // directly to Latin words ("TV를"), so it opts out of both the quarter-em
 // rule and (when the line has spaces) inter-character justification.
+// A break between two Hangul syllables that keep-all set aside: used only where a line breaking
+// at its last word would be left too loose (measureParagraphLines)
+constexpr char kSyllableBreak = 5;
+
 bool isHangul(uint32_t cp) {
   return (cp >= 0xAC00 && cp <= 0xD7AF) || (cp >= 0x1100 && cp <= 0x11FF) ||
          (cp >= 0x3130 && cp <= 0x318F) || (cp >= 0xD7B0 && cp <= 0xD7FF);
@@ -1370,9 +1374,11 @@ class LayoutEngine : public XmlHandler {
     // allows breaks between Hangul syllables; this style demotes them so
     // Korean lines break only at spaces (libunibreak still sees "ko" for its
     // own tailoring — same suffix trick as "ja-strict").
+    keepAll_ = false;
     if (params_.language != nullptr) {
       const size_t langLen = strlen(params_.language);
       if (langLen >= 9 && strcmp(params_.language + langLen - 9, "-keep-all") == 0) {
+        keepAll_ = true;
         uint32_t i = 0;
         uint32_t prevCp = 0;
         uint32_t prevEnd = 0;
@@ -1380,7 +1386,7 @@ class LayoutEngine : public XmlHandler {
           const uint32_t cp = decodeUtf8(parText_, parLen_, i);
           if (prevEnd > 0 && isHangul(prevCp) && isHangul(cp) &&
               breaks_[prevEnd - 1] == LINEBREAK_ALLOWBREAK) {
-            breaks_[prevEnd - 1] = LINEBREAK_NOBREAK;
+            breaks_[prevEnd - 1] = kSyllableBreak;
           }
           prevCp = cp;
           prevEnd = i;
@@ -1399,6 +1405,7 @@ class LayoutEngine : public XmlHandler {
     int32_t lineWidth = 0;
     uint32_t prevCp = 0;
     uint32_t lastBreakEnd = 0;
+    uint32_t lastSyllableEnd = 0;  // keep-all: the last place between syllables, kept for need
     uint32_t wordStart = 0;
 
     while (i < parLen_ && lineCount_ + 1 < kMaxLinesPerPar) {
@@ -1426,6 +1433,15 @@ class LayoutEngine : public XmlHandler {
         } else if (lastBreakEnd > lineStart) {
           breakEnd = lastBreakEnd;
           if (lastBreakShy_) flags = kLineHyphen;
+          // Korean set word by word: a long word carried over would leave the line gaping, so
+          // past an em and a half to spare it breaks inside the word, between syllables, as Korean may
+          if (lastSyllableEnd > lastBreakEnd &&
+              fine(maxWidth) - measureRange(lineStart, lastBreakEnd) > fine(3 * static_cast<int32_t>(sizePx) / 2)) {
+            breakEnd = lastSyllableEnd;
+            flags = 0;
+          }
+        } else if (lastSyllableEnd > lineStart) {
+          breakEnd = lastSyllableEnd;
         } else {
           breakEnd = charStart;  // force mid-word, no opportunity at all
         }
@@ -1436,6 +1452,7 @@ class LayoutEngine : public XmlHandler {
         lineWidth = 0;
         prevCp = 0;
         lastBreakEnd = 0;
+        lastSyllableEnd = 0;
         wordStart = lineStart;
         continue;
       }
@@ -1449,7 +1466,10 @@ class LayoutEngine : public XmlHandler {
         lineWidth = 0;
         prevCp = 0;
         lastBreakEnd = 0;
+        lastSyllableEnd = 0;
         wordStart = i;
+      } else if (brk == kSyllableBreak) {
+        lastSyllableEnd = i;
       } else if (brk == LINEBREAK_ALLOWBREAK) {
         lastBreakEnd = i;
         lastBreakShy_ = cp == 0xAD;  // breaking here must render a hyphen
@@ -1579,6 +1599,7 @@ class LayoutEngine : public XmlHandler {
     bool scriptGap;       // quarter-em CJK/Latin air precedes it
     bool compressBefore;  // punctuation pair: half an em comes OUT before it
     uint8_t extraFlags;   // style added beyond the span's (focus-reading bold)
+    bool syllableBefore;  // the gap is between two Hangul syllables (keep-all spreading)
   };
 
   void placeLine(const LineRec& rec, uint16_t sizePx, int16_t lineHeight, bool firstLine) {
@@ -1606,8 +1627,30 @@ class LayoutEngine : public XmlHandler {
     const bool hangulStretch = rec.spaceCount == 0;
     const uint32_t gaps = static_cast<uint32_t>(rec.spaceCount) + rec.cjkGaps +
                           (hangulStretch ? rec.hangulGaps : 0);
-    const bool justify = para_.align == TextAlign::Justify && !(rec.flags & kLineLast) &&
-                         gaps > 0 && leftover > 0;
+    bool justify = para_.align == TextAlign::Justify && !(rec.flags & kLineLast) &&
+                   gaps > 0 && leftover > 0;
+    // Korean set word by word (keep-all) has few spaces to a line, and a long word carried over
+    // left them gaping. Each space takes a sixth of an em at most; what is left goes between
+    // the syllables, an eighth of an em each at most, as Korean books space letters; a line that
+    // would want more is left ragged
+    bool spreadSyllables = false;
+    int32_t perSyllable = 0, syllableRemainder = 0;
+    int32_t spaceShare = 0;
+    if (justify && keepAll_ && !hangulStretch) {
+      const int32_t spaceCap = sizePx / 6;
+      if (leftover > static_cast<int32_t>(gaps) * spaceCap) {
+        const int32_t rest = leftover - static_cast<int32_t>(gaps) * spaceCap;
+        const uint32_t all = gaps + rec.hangulGaps;
+        if (rec.hangulGaps > 0 && all < 60 && rest / static_cast<int32_t>(rec.hangulGaps) <= sizePx / 8) {
+          spreadSyllables = true;
+          spaceShare = static_cast<int32_t>(gaps) * spaceCap;
+          perSyllable = rest / static_cast<int32_t>(rec.hangulGaps);
+          syllableRemainder = rest % static_cast<int32_t>(rec.hangulGaps);
+        } else {
+          justify = false;
+        }
+      }
+    }
     // RTL paragraphs mirror the alignment semantics: default/Left reads as
     // the start edge, which is the RIGHT edge for a Hebrew paragraph.
     TextAlign align = para_.align;
@@ -1624,8 +1667,9 @@ class LayoutEngine : public XmlHandler {
     } else if (align == TextAlign::Center) {
       x += fine(leftover / 2);
     }
-    const int32_t perGap = justify ? leftover / static_cast<int32_t>(gaps) : 0;
-    int32_t gapRemainder = justify ? leftover % static_cast<int32_t>(gaps) : 0;
+    const int32_t spaceRoom = spreadSyllables ? spaceShare : leftover;
+    const int32_t perGap = justify ? spaceRoom / static_cast<int32_t>(gaps) : 0;
+    int32_t gapRemainder = justify ? spaceRoom % static_cast<int32_t>(gaps) : 0;
 
     int16_t baselineY = static_cast<int16_t>(pageY_ + params_.font->ascent(sizePx));
 
@@ -1639,14 +1683,16 @@ class LayoutEngine : public XmlHandler {
       uint8_t segExtra = focusExtra(rec.start);
       uint16_t segShape = shapeKey(rec.start);
       bool gapBefore = false, spaceBefore = false, scriptGap = false, compressBefore = false;
+      bool syllableBefore = false;
       uint32_t linePrev = 0;
       uint32_t i = rec.start;
       auto close = [&](uint32_t endPos, bool nextGap, bool nextSpace, bool nextScript,
-                       bool nextCompress) {
+                       bool nextCompress, bool nextSyllable = false) {
         if (endPos > segStart) {
           if (segCount < 64) {
             segs[segCount++] = {segStart, endPos, segSpan, segLevel,
-                                gapBefore, spaceBefore, scriptGap, compressBefore, segExtra};
+                                gapBefore, spaceBefore, scriptGap, compressBefore, segExtra,
+                                syllableBefore};
           } else {
             segs[63].end = endPos;  // keep the text; only its per-gap stretch is lost
           }
@@ -1655,6 +1701,7 @@ class LayoutEngine : public XmlHandler {
         spaceBefore = nextSpace;
         scriptGap = nextScript;
         compressBefore = nextCompress;
+        syllableBefore = nextSyllable;
       };
       while (i < rec.end) {
         const uint32_t charStart = i;
@@ -1676,14 +1723,16 @@ class LayoutEngine : public XmlHandler {
           continue;
         }
         const bool compGap = linePrev != 0 && cjkCompression(linePrev, cp, 2) != 0;
+        const bool syllableGap = spreadSyllables && linePrev != 0 && !compGap &&
+                                 isHangul(linePrev) && isHangul(cp);
         const bool cjkGap = linePrev != 0 && !compGap && justify && isCjk(linePrev) &&
                             isCjk(cp) &&
                             (hangulStretch || !(isHangul(linePrev) && isHangul(cp)));
         const bool mixGap = linePrev != 0 && crossesScripts(linePrev, cp);
         const uint16_t shape = shapeKey(charStart);
         if (span != segSpan || level != segLevel || extra != segExtra || shape != segShape || cjkGap ||
-            mixGap || compGap) {
-          close(charStart, cjkGap, false, mixGap, compGap);
+            mixGap || compGap || syllableGap) {
+          close(charStart, cjkGap, false, mixGap, compGap, syllableGap);
           segStart = charStart;
           segSpan = span;
           segLevel = level;
@@ -1738,7 +1787,10 @@ class LayoutEngine : public XmlHandler {
       // stretch): this one's, left to right, the other's, right to left.
       if (v > 0) {
         const Seg& logicalOwner = order[v] > order[v - 1] ? sg : segs[order[v - 1]];
-        if (logicalOwner.gapBefore || logicalOwner.spaceBefore) {
+        if (logicalOwner.syllableBefore) {
+          x += fine(perSyllable);
+          if (syllableRemainder > 0) { x += fine(1); --syllableRemainder; }
+        } else if (logicalOwner.gapBefore || logicalOwner.spaceBefore) {
           if (logicalOwner.spaceBefore) {
             x += params_.font->advance26_6(' ', spanSizePx(*logicalOwner.span),
                                            logicalOwner.span->flags);
@@ -1976,6 +2028,7 @@ class LayoutEngine : public XmlHandler {
   font::ShapedGlyph* shapeBuf_ = nullptr;  // one word's glyphs, as shaped
   PageGlyph* glyphBuf_ = nullptr;          // a shaped run's, as it is put together (emitShaped)
   bool paraRtl_ = false;
+  bool keepAll_ = false;  // the language's lines break only at spaces (ko-keep-all)
   Span* spans_ = nullptr;
   PageTextRun* runs_ = nullptr;
   PageImage* images_ = nullptr;
