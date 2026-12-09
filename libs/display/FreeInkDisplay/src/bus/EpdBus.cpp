@@ -11,8 +11,15 @@
 #if FREEINK_DEVICE_PAPERMONO
 #include <PaperMonoBoard.h>
 #endif
-#if FREEINK_DEVICE_WS397
+// The Waveshare 3.97's EPD rail is the AXP2101's ALDO3, reached through Axp2101.h's
+// Arduino Wire. On ESP-IDF, where Wire is declared but not implemented, the consumer
+// owns the PMIC (a host like MicroPython has the I2C bus already) and either turns
+// ALDO3 on before begin() or supplies freeink_board_epd_power below.
+#if FREEINK_DEVICE_WS397 && defined(ARDUINO)
+#define FREEINK_WS397_SDK_EPD_POWER 1
 #include <Axp2101.h>
+#else
+#define FREEINK_WS397_SDK_EPD_POWER 0
 #endif
 
 // Consumer escape hatch for boards whose EPD power/reset live behind glue the
@@ -34,10 +41,16 @@ void boardEpdPower(bool enabled) {
     return;
   }
 #endif
+#if FREEINK_WS397_SDK_EPD_POWER
+  // Only while the 3.97 is the active board: an image that carries other boards'
+  // profiles beside it must not send their gauges AXP2101 writes.
+  if (BoardConfig::ACTIVE.board == BoardConfig::Board::WsEpaper397) {
+    freeink::axp2101::setEpdPower(enabled);  // ALDO3, not a GPIO
+    return;
+  }
+#endif
 #if FREEINK_DEVICE_PAPERMONO
   freeink::papermono::setEpdPower(enabled);
-#elif FREEINK_DEVICE_WS397
-  freeink::axp2101::setEpdPower(enabled);  // ALDO3, not a GPIO
 #else
   if (freeink_board_epd_power) freeink_board_epd_power(enabled);
 #endif
@@ -46,7 +59,10 @@ bool boardEpdPowerAvailable() {
 #if FREEINK_DEVICE_METALIO_EINK4
   if (BoardConfig::isMetalioEInk4()) return true;
 #endif
-#if FREEINK_DEVICE_PAPERMONO || FREEINK_DEVICE_WS397
+#if FREEINK_WS397_SDK_EPD_POWER
+  if (BoardConfig::ACTIVE.board == BoardConfig::Board::WsEpaper397) return true;
+#endif
+#if FREEINK_DEVICE_PAPERMONO
   return true;
 #else
   return freeink_board_epd_power != nullptr;
