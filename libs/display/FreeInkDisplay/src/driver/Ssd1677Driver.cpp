@@ -144,6 +144,17 @@ static const Ssd1677Config& ssd1677Ws397Config() {
     c.halfSeqOverride = 0xD7;
     c.halfRefreshTemp = 0x6A;
     c.grayPowerDownAfter = true;
+    // Quick refreshes with the Metalio E-Ink 4's waveform (GDEM0397T81, a 3.97" SSD1677
+    // panel like this one) in place of the panel's own: that one left a ghost of the
+    // last screen and weak blacks at every screen change. Tried on a unit against the
+    // Picco's DEPG0397 waveform, which ghosted going back to a screen; this didn't.
+    // Its VCOM byte is this panel's own (0x30, as CMD 0x2D reads on a unit), not the
+    // Metalio's 0x10: the waveform pulses unchanged pixels too, and at 0x10 that made
+    // standing blacks shimmer under an animation; at 0x30 they stay put.
+    static unsigned char fast[110];
+    memcpy(fast, lut_fast_metalio, sizeof fast);
+    fast[109] = 0x30;
+    c.fastLut = fast;
     return c;
   }();
   return cfg;
