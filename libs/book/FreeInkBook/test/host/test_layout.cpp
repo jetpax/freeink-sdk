@@ -2091,6 +2091,87 @@ void testFocusReading() {
 
 }  // namespace
 
+// Collects each page's links with the text they cover: the runs under each link's box.
+class LinkSink : public CollectSink {
+ public:
+  using CollectSink::CollectSink;
+  bool onPage(const Page& page) override {
+    for (uint16_t l = 0; l < page.linkCount && count < 32; ++l) {
+      const PageLink& link = page.links[l];
+      std::snprintf(target[count], sizeof(target[0]), "%s#%s", link.target, link.fragment);
+      top[count] = link.y;
+      covered[count][0] = '\0';
+      for (uint16_t r = 0; r < page.runCount; ++r) {
+        const PageTextRun& run = page.runs[r];
+        if (run.baselineY >= link.y && run.baselineY <= link.y + link.height && run.x >= link.x &&
+            run.x < link.x + link.width) {
+          std::strncat(covered[count], run.text, run.len < 60 ? run.len : 60);
+        }
+      }
+      ++count;
+    }
+    return CollectSink::onPage(page);
+  }
+  int find(const char* words) const {
+    for (int i = 0; i < count; ++i) {
+      if (std::strstr(covered[i], words) != nullptr) return i;
+    }
+    return -1;
+  }
+  char target[32][200];
+  char covered[32][256];
+  int16_t top[32];
+  int count = 0;
+};
+
+// display:block (and flex, list-item…) makes a <span> or <a> a paragraph of its own, as a
+// browser shows it; inline-block keeps it in the line; a later display shows what an earlier
+// rule hid. An <a> holding blocks links each of them, as a contents page's rows are.
+void testDisplayAndBlockLinks() {
+  OpenedBook opened;
+  CHECK(opened.open("minimal.epub"));
+  FakeFont font;
+  LayoutParams params = stickyParams(font);
+  params.embeddedStyles = true;
+  LinkSink sink(params, font);
+  const ZipEntry* entry = opened.book.zip().find("OEBPS/text/links.xhtml");
+  CHECK(entry != nullptr);
+  CHECK_EQ(static_cast<int>(ChapterLayout::layout(opened.source, opened.book.zip(), *entry, entry->name, params,
+                                                  opened.scratch, sink, nullptr)),
+           static_cast<int>(BookStatus::Ok));
+  CHECK_EQ(sink.geometryViolations, 0);
+  // Each block on a line of its own (a line's runs are joined with no space, lines with one)
+  CHECK(std::strstr(sink.text, "Row titleRow sub") == nullptr);
+  CHECK(std::strstr(sink.text, "IIRow title") == nullptr);
+  CHECK(std::strstr(sink.text, "Row title Row sub") != nullptr);
+  CHECK(std::strstr(sink.text, "Before Inline block after.") != nullptr);
+  CHECK(std::strstr(sink.text, "Words kept together.") != nullptr);
+  CHECK(std::strstr(sink.text, "Shown again.") != nullptr);
+  // The row's link covers its number, title and subtitle, each a paragraph
+  const int num = sink.find("II"), head = sink.find("Row title"), sub = sink.find("Row sub");
+  CHECK(num >= 0 && head >= 0 && sub >= 0);
+  if (head >= 0) CHECK(std::strcmp(sink.target[head], "OEBPS/text/ch3.xhtml#part-two") == 0);
+  if (sub >= 0) CHECK(std::strcmp(sink.target[sub], "OEBPS/text/ch3.xhtml#part-two") == 0);
+  const int plain = sink.find("Plain link");
+  CHECK(plain >= 0);
+  if (plain >= 0) CHECK(std::strstr(sink.target[plain], "#top") != nullptr);
+  // The link ends with its <a>
+  CHECK(sink.find("Not linked") < 0);
+  CHECK(sink.find("Inline block") < 0);
+  // A link over several justified lines is a box a line, not a box a word
+  int longBoxes = 0, sharedLines = 0;
+  for (int i = 0; i < sink.count; ++i) {
+    if (std::strstr(sink.target[i], "#far") == nullptr) continue;
+    ++longBoxes;
+    for (int j = 0; j < i; ++j) {
+      if (std::strstr(sink.target[j], "#far") != nullptr && sink.top[j] == sink.top[i]) ++sharedLines;
+    }
+  }
+  CHECK(std::strstr(sink.text, "alpha beta") != nullptr);
+  CHECK(longBoxes >= 3);
+  CHECK_EQ(sharedLines, 0);
+}
+
 int main(int argc, char** argv) {
   if (argc < 3) {
     std::printf("usage: %s <fixtures-build-dir> <hyph-en-us.fibh>\n", argv[0]);
@@ -2125,6 +2206,7 @@ int main(int argc, char** argv) {
   testCssUnit();
   testCssChains();
   testStyledChapter();
+  testDisplayAndBlockLinks();
   testInlineFontSizes();
   testInlineSizesKeepLineGrid();
   testHyphenation(hyphenator);

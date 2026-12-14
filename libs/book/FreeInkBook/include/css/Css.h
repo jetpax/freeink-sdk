@@ -46,7 +46,9 @@ struct CssDecl {
   int16_t marginLeftPct = -1;   // -1 unset; % of em, applied as inline/block start margin
   int16_t marginTopPct = -1;   // -1 unset; % of em
   int16_t marginBottomPct = -1;
-  int8_t displayNone = -1;     // -1 unset, 1 = display:none
+  int8_t displayNone = -1;     // -1 unset, 1 = display:none, 0 = shown (any other display)
+  int8_t displayBlock = -1;    // -1 unset, 1 = starts a block of its own (block, flex, list-item…),
+                               // 0 = flows inline (inline, inline-block…)
   int8_t underline = -1;       // -1 unset, 0 none, 1 underline
   int8_t vertAlign = -1;       // -1 unset, 0 baseline, 1 super, 2 sub
 

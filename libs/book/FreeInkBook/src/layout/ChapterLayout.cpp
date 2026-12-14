@@ -687,6 +687,7 @@ class LayoutEngine : public XmlHandler {
     root.align = params_.defaultAlign;
     root.textIndentPct = 0;
     root.displayNone = false;
+    root.block = false;
     stack_[0] = root;
     stackTop_ = 0;
 
@@ -740,6 +741,10 @@ class LayoutEngine : public XmlHandler {
     if (hasInline) decl.applyOver(inlineDecl);
     pushState(decl);
     openElement(local, cls);
+    // A block by its tag, or by its CSS (a <span> or <a> with display:block, flex…). Kept with
+    // its state for its end, which has no CSS to go by
+    const bool block = isBlockElement(local) || decl.displayBlock == 1;
+    if (stackOverflow_ == 0) stack_[stackTop_].block = block;
     if (decl.marginLeftPct >= 0) {
       pendingMarginRootPct_ += static_cast<uint32_t>(currentSizePct()) *
                                static_cast<uint16_t>(decl.marginLeftPct) / 100;
@@ -752,22 +757,28 @@ class LayoutEngine : public XmlHandler {
     }
     if (strcmp(local, "a") == 0) {
       const char* href = attrLocal(atts, "href");
-      if (href != nullptr && parLinkCount_ < kMaxLinksPerPar) {
+      if (href != nullptr) {
         const size_t m = scratch_.mark();
         const char* frag = nullptr;
         const char* path = resolveHref(scratch_, chapterDir_, href, &frag);
         if (path != nullptr) {
-          snprintf(parLinkPath_[parLinkCount_], sizeof(parLinkPath_[0]), "%s", path);
-          snprintf(parLinkFrag_[parLinkCount_], sizeof(parLinkFrag_[0]), "%s",
-                   frag != nullptr ? frag : "");
-          currentLink_ = static_cast<uint8_t>(++parLinkCount_);
-          noteStyleChange();
+          // Open until its end: a paragraph begun inside it (a block in a link, as a
+          // contents page's rows are) is linked too (resetParagraphLinks)
+          snprintf(openLinkPath_, sizeof(openLinkPath_), "%s", path);
+          snprintf(openLinkFrag_, sizeof(openLinkFrag_), "%s", frag != nullptr ? frag : "");
+          linkOpen_ = true;
+          if (parLinkCount_ < kMaxLinksPerPar) {
+            memcpy(parLinkPath_[parLinkCount_], openLinkPath_, sizeof(openLinkPath_));
+            memcpy(parLinkFrag_[parLinkCount_], openLinkFrag_, sizeof(openLinkFrag_));
+            currentLink_ = static_cast<uint8_t>(++parLinkCount_);
+            noteStyleChange();
+          }
         }
         scratch_.release(m);
       }
     }
 
-    if (isBlockElement(local)) {
+    if (block) {
       flushParagraph();
       latchParagraph(local, decl);
     } else if (strcmp(local, "br") == 0) {
@@ -809,14 +820,18 @@ class LayoutEngine : public XmlHandler {
     }
     if (depth_ > 0) --depth_;
     if (!inBody_ || suppress_ > 0) return;
+    const bool block = stackOverflow_ > 0 ? isBlockElement(local) : stack_[stackTop_].block;
     popState();
     closeElement();
-    if (strcmp(local, "a") == 0 && currentLink_ != 0) {
-      currentLink_ = 0;
-      noteStyleChange();
+    if (strcmp(local, "a") == 0) {
+      linkOpen_ = false;
+      if (currentLink_ != 0) {
+        currentLink_ = 0;
+        noteStyleChange();
+      }
     }
 
-    if (isBlockElement(local)) {
+    if (block) {
       flushParagraph();
       // Text following the closed block flows in the parent's style with no
       // extra spacing.
@@ -885,6 +900,7 @@ class LayoutEngine : public XmlHandler {
     TextAlign align;
     int16_t textIndentPct;
     bool displayNone;
+    bool block;  // laid out as a block of its own (onStartElement), for its end
   };
 
   struct ParaStyle {
@@ -1016,6 +1032,13 @@ class LayoutEngine : public XmlHandler {
   void resetParagraphLinks() {
     parLinkCount_ = 0;
     currentLink_ = 0;
+    if (linkOpen_) {
+      // Inside an <a> that began before this paragraph: its link goes on
+      memcpy(parLinkPath_[0], openLinkPath_, sizeof(openLinkPath_));
+      memcpy(parLinkFrag_[0], openLinkFrag_, sizeof(openLinkFrag_));
+      parLinkCount_ = 1;
+      currentLink_ = 1;
+    }
   }
 
   void latchParagraph(const char* local, const CssDecl& decl) {
@@ -1882,11 +1905,29 @@ class LayoutEngine : public XmlHandler {
     return true;
   }
 
-  // The link a segment's span is in, where the segment is (x and its width in 64ths of a pixel)
+  // The link a segment's span is in, where the segment is (x and its width in 64ths of a pixel).
+  // A justified line is a segment a word: a link's words on one line make one box, the box
+  // before stretched over the word, so a page of links (a contents page) stays within
+  // kMaxLinksPerPage.
   void addLink(const Seg& sg, int32_t x, int16_t runBaseline, int32_t segWidth) {
-    if (sg.span->link == 0 || linkCount_ >= kMaxLinksPerPage) return;
+    if (sg.span->link == 0) return;
     const uint8_t li = static_cast<uint8_t>(sg.span->link - 1);
     const uint16_t sz = spanSizePx(*sg.span);
+    if (linkCount_ > 0) {
+      PageLink& last = links_[linkCount_ - 1];
+      const int16_t top = static_cast<int16_t>(runBaseline - sz);
+      if (last.y == top && last.height == static_cast<uint16_t>(sz + sz / 4) &&
+          strcmp(last.target, parLinkPath_[li]) == 0 && strcmp(last.fragment, parLinkFrag_[li]) == 0) {
+        const int32_t left = font::pixels26_6(x);
+        const int32_t right = font::pixels26_6(x + segWidth);
+        const int32_t from = left < last.x ? left : last.x;
+        const int32_t to = right > last.x + last.width ? right : last.x + last.width;
+        last.x = static_cast<int16_t>(from);
+        last.width = static_cast<uint16_t>(to - from > 0 ? to - from : 1);
+        return;
+      }
+    }
+    if (linkCount_ >= kMaxLinksPerPage) return;
     PageLink& pl = links_[linkCount_++];
     pl.target = pageArena_.strdup(parLinkPath_[li]);
     pl.fragment = pageArena_.strdup(parLinkFrag_[li]);
@@ -2066,6 +2107,9 @@ class LayoutEngine : public XmlHandler {
   CssStylesheet chapterSheet_{};
   char parLinkPath_[kMaxLinksPerPar][160];
   char parLinkFrag_[kMaxLinksPerPar][48];
+  char openLinkPath_[160];  // the <a> open now, if linkOpen_
+  char openLinkFrag_[48];
+  bool linkOpen_ = false;
   uint8_t parLinkCount_ = 0;
   uint8_t currentLink_ = 0;
   PageLink* links_ = nullptr;

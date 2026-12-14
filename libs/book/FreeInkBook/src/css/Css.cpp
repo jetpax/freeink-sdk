@@ -179,7 +179,24 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
       if (left >= 0) decl->marginLeftPct = static_cast<int16_t>(left > 1000 ? 1000 : left);
     }
   } else if (propIs("display")) {
-    if (valueIs("none")) decl->displayNone = 1;
+    // Any other value shows the element, so a more specific rule can bring back one
+    // a broader rule hid. Which of them lay an element out as a block of its own: a
+    // <span> or <a> styled so starts a paragraph, as a browser shows it
+    if (valueIs("none")) {
+      decl->displayNone = 1;
+    } else {
+      decl->displayNone = 0;
+      static const char* const kBlockish[] = {"block", "flex", "grid", "list-item", "table", "flow-root",
+                                              "table-row", "table-cell", "table-caption"};
+      static const char* const kInline[] = {"inline", "inline-block", "inline-flex", "inline-grid",
+                                            "inline-table", "contents"};
+      for (const char* v : kBlockish) {
+        if (valueIs(v)) decl->displayBlock = 1;
+      }
+      for (const char* v : kInline) {
+        if (valueIs(v)) decl->displayBlock = 0;
+      }
+    }
   } else if (propIs("text-decoration") || propIs("text-decoration-line")) {
     if (valueIs("underline")) decl->underline = 1;
     else if (valueIs("none")) decl->underline = 0;
@@ -308,6 +325,7 @@ void CssDecl::applyOver(const CssDecl& over) {
   if (over.marginTopPct >= 0) marginTopPct = over.marginTopPct;
   if (over.marginBottomPct >= 0) marginBottomPct = over.marginBottomPct;
   if (over.displayNone >= 0) displayNone = over.displayNone;
+  if (over.displayBlock >= 0) displayBlock = over.displayBlock;
   if (over.underline >= 0) underline = over.underline;
   if (over.vertAlign >= 0) vertAlign = over.vertAlign;
 }

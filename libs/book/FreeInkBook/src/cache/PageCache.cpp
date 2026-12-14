@@ -64,7 +64,10 @@ static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t
 // Bump when layout BEHAVIOR changes without a format change (ligatures,
 // breaking rules, spacing math) — stale caches would otherwise render with
 // mismatched widths after a firmware update.
-constexpr uint32_t kLayoutRevision = 11;  // 11: CSS descendant chains match their ancestors
+constexpr uint32_t kLayoutRevision = 12;  // 12: display:block (flex, list-item…) starts a paragraph,
+                                          // an <a> links every paragraph inside it, and a
+                                          // link's words on a line are one box
+                                          // (11: CSS descendant chains match their ancestors
                                           // (".verse p" was matched as every "p")
                                           // (10: FtFont::ligature() now folds ff/fi/fl/ffi/ffl via GSUB
                                           // (previously always 0, unlike TtfFont's own check)
