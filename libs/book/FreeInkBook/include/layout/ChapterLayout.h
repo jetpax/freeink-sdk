@@ -44,6 +44,13 @@ struct LayoutParams {
   uint16_t lineSpacingPct = 100;                 // line height multiplier (CrossPoint parity)
   uint16_t paragraphSpacingPct = 100;            // scales block margins (0 = compact)
   TextAlign defaultAlign = TextAlign::Left;      // body alignment when CSS is silent
+  // The book's own alignment for its body text, where it sets it, in place of
+  // defaultAlign (which is then what text the book is silent about gets).
+  bool bookAlign = false;
+  // The book's own font for its body text too (CssFontTable::bodyFamilies),
+  // not only for its headings, code and the rest. Without, body text is in
+  // `font`'s family 0, the reader's.
+  bool bookBodyFont = false;
   uint8_t orphanLines = 2;                       // min paragraph lines at a page bottom
   uint8_t widowLines = 2;                        // min paragraph lines carried over
   bool embeddedStyles = true;                    // honor chapter <style> blocks

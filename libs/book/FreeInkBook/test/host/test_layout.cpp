@@ -4,6 +4,7 @@
 // memory invariant are all verified with no device or font files.
 
 #include <Pen.h>
+#include <TtfFont.h>
 #include <BookProfile.h>
 #include <FreeInkBook.h>
 #include <cache/PageCache.h>
@@ -11,6 +12,7 @@
 #include <epub/ImageProbe.h>
 #include <render/ImageRenderer.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -655,6 +657,295 @@ void testCssChains() {
   CHECK_EQ(cascadeFor(sheet, "p", nullptr, nullptr, outOfOrder, 4).sizePct, 0);
   // centre is the book's, even with the reader owning the body
   CHECK(cascadeFor(sheet, "p", "center", nullptr, &body, 1).align == TextAlign::Center);
+}
+
+// The source a raw entry (ZipCatalog::rawEntry) is read from: the bytes themselves.
+class MemorySource : public BookSource {
+ public:
+  explicit MemorySource(const std::string& bytes) : bytes_(bytes) {}
+  int32_t readAt(uint64_t offset, void* dst, uint32_t len) override {
+    if (offset >= bytes_.size()) return 0;
+    const uint64_t n = std::min<uint64_t>(len, bytes_.size() - offset);
+    std::memcpy(dst, bytes_.data() + offset, n);
+    return static_cast<int32_t>(n);
+  }
+  uint64_t size() const override { return bytes_.size(); }
+
+ private:
+  const std::string& bytes_;
+};
+
+// A book's own fonts (@font-face, font-family), ids, two classes on one step,
+// @media for the screen, and a sheet bigger than a piece.
+void testCssFontsAndSelectors() {
+  static uint8_t buf[64 * 1024];
+  static uint8_t keepBuf[4 * 1024];
+  static uint8_t scratchBuf[64 * 1024];
+  Arena arena(buf, sizeof(buf));
+  Arena keep(keepBuf, sizeof(keepBuf));
+  Arena scratch(scratchBuf, sizeof(scratchBuf));
+  CssFontTable fonts;
+
+  // Rules naming the families come before the faces, as a book's main sheet
+  // before its fonts.css: the first pass finds the faces, the second the rules
+  const char css[] =
+      "@charset \"utf-8\";\n"
+      "body { font-family: \"Janson Text\", Georgia, serif; text-align: justify }\n"
+      "h1, h2 { font-family: 'Trade Gothic', sans-serif }\n"
+      "code { font-family: \"Ubuntu Mono\", monospace }\n"
+      "span.plain { font-family: Georgia, serif }\n"
+      "span.inherit { font-family: inherit }\n"
+      "span.after-generic { font-family: serif, \"Trade Gothic\" }\n"
+      "#ch3 { text-align: right }\n"
+      "#ch3 p { font-size: 80% }\n"
+      "p.first.noindent { text-indent: 0 }\n"
+      "p.a.b.c { font-size: 300% }\n"
+      "p#x.y { font-size: 300% }\n"
+      "@media amzn-kf8 { p { font-size: 300% } }\n"
+      "@media print { p { margin-top: 9em } }\n"
+      "@media screen and (max-width: 600px) { p { font-size: 300% } }\n"
+      "@media not amzn-mobi { p.kindle { text-align: center } }\n"
+      "@media screen, print { p.screen { font-weight: bold } }\n"
+      "@media all { @media screen { p.nested { font-style: italic } } }\n"
+      "@font-face { font-family: \"Janson Text\"; font-weight: normal; font-style: normal;\n"
+      "  src: url(../fonts/JansonText-Roman.otf) }\n"
+      "@font-face { font-family: \"Janson Text\"; font-weight: bold; src: url('../fonts/JansonText-Bold.otf') }\n"
+      "@font-face { font-family: 'Trade Gothic'; font-style: italic;\n"
+      "  src: url(tg.woff2) format(\"woff2\"), url(tg.woff) format(\"woff\") }\n"
+      "@font-face { font-family: \"Ubuntu Mono\"; src: local(\"Ubuntu Mono\"), url(\"../fonts/UbuntuMono R.ttf\") }\n"
+      "@font-face { font-family: \"SVG only\"; src: url(x.svg#f) format(\"svg\") }\n"
+      "@font-face { font-family: serif; src: url(serif.ttf) }\n";
+  const std::string text(css, sizeof(css) - 1);
+
+  CssStylesheetBuilder builder;
+  CHECK(builder.begin(arena));
+  builder.setReaderOwnsBody(true);
+  builder.setFonts(&fonts, &keep, true);
+  builder.addText(text.data(), static_cast<uint32_t>(text.size()), "OEBPS/css/main.css");
+  CHECK_EQ(builder.finish().ruleCount, 0);  // the first pass keeps no rules
+  CHECK_EQ(fonts.familyCount, 3);
+  CHECK_EQ(fonts.faceCount, 4);
+  CHECK_EQ(fonts.family(cssFamilyHash("janson text", 11)), 1);
+  CHECK_EQ(fonts.family(cssFamilyHash(" 'Trade Gothic' ", 16)), 2);
+  CHECK_EQ(fonts.family(cssFamilyHash("Ubuntu Mono", 11)), 3);
+  CHECK(std::strcmp(fonts.faces[0].href, "OEBPS/fonts/JansonText-Roman.otf") == 0);
+  CHECK_EQ(fonts.faces[0].styleFlags, 0);
+  CHECK(std::strcmp(fonts.faces[1].href, "OEBPS/fonts/JansonText-Bold.otf") == 0);
+  CHECK_EQ(fonts.faces[1].styleFlags, StyleBold);
+  CHECK(std::strcmp(fonts.faces[2].href, "OEBPS/css/tg.woff") == 0);  // not the WOFF2
+  CHECK_EQ(fonts.faces[2].styleFlags, StyleItalic);
+  CHECK(std::strcmp(fonts.faces[3].href, "OEBPS/fonts/UbuntuMono R.ttf") == 0);  // not local()
+
+  // The second pass, read from a raw entry a piece at a time, padded past 64 KB
+  // so the rules are split across pieces and come after the old limit
+  // (300 rules, the first piece ending in one, then comments past 64 KB)
+  std::string big;
+  for (int i = 0; i < 300; ++i) big += ".pad" + std::to_string(i) + " { color: red; margin-top: 0 }\n";
+  while (big.size() < 70 * 1024) big += "/* padding padding padding padding padding padding padding */\n";
+  big += text;
+  MemorySource source(big);
+  ZipEntry entry = ZipEntryReader::rawEntry(static_cast<uint32_t>(big.size()));
+  entry.name = "OEBPS/css/main.css";
+  static uint8_t rulesBuf[64 * 1024];
+  Arena rulesArena(rulesBuf, sizeof(rulesBuf));
+  CssStylesheetBuilder rules;
+  CHECK(rules.begin(rulesArena));
+  rules.setReaderOwnsBody(true);
+  rules.setFonts(&fonts, &keep, false);
+  CHECK_EQ(static_cast<int>(rules.addSheet(source, entry, scratch)), static_cast<int>(BookStatus::Ok));
+  CssStylesheet sheet = rules.finish();
+  sheet.fonts = &fonts;
+  CHECK(sheet.ruleCount > 10);
+
+  // Families, by the first name the book has a face of
+  CssElement body;
+  cssElementFor(&body, "body", nullptr);
+  CHECK_EQ(cascadeFor(sheet, "body", nullptr, nullptr).family, 1);
+  CHECK_EQ(cascadeFor(sheet, "h2", nullptr, nullptr, &body, 1).family, 2);
+  CHECK_EQ(cascadeFor(sheet, "code", nullptr, nullptr, &body, 1).family, 3);
+  CHECK_EQ(cascadeFor(sheet, "span", "plain", nullptr, &body, 1).family, 0);         // none of the book's
+  CHECK_EQ(cascadeFor(sheet, "span", "inherit", nullptr, &body, 1).family, -1);      // unset
+  CHECK_EQ(cascadeFor(sheet, "span", "after-generic", nullptr, &body, 1).family, 0); // a generic name ends it
+  CHECK_EQ(cascadeFor(sheet, "p", nullptr, nullptr, &body, 1).family, -1);
+  CHECK_EQ(fonts.bodyFamilies, 1);  // Janson, named on bare body
+  CHECK_EQ(parseInlineStyle("font-family: 'Ubuntu Mono'", &fonts).family, 3);
+  CHECK_EQ(parseInlineStyle("font-family: 'Ubuntu Mono'").family, -1);  // no table: passed over
+
+  // Ids, alone and in a chain, ahead of classes
+  CHECK(cascadeFor(sheet, "div", nullptr, nullptr, &body, 1, "ch3").align == TextAlign::Right);
+  CHECK(cascadeFor(sheet, "div", nullptr, nullptr, &body, 1, "ch4").align == TextAlign::Inherit);
+  CssElement ch3;
+  cssElementFor(&ch3, "section", nullptr, "ch3");
+  const CssElement inCh3[] = {body, ch3};
+  CHECK_EQ(cascadeFor(sheet, "p", nullptr, nullptr, inCh3, 2).sizePct, 80);
+  CHECK_EQ(cascadeFor(sheet, "p", nullptr, nullptr, &body, 1).sizePct, 0);
+  // Two classes on one step, both needed, in either order; three dropped, id and class dropped
+  CHECK_EQ(cascadeFor(sheet, "p", "noindent first", nullptr, &body, 1).textIndentPct, 0);
+  CHECK_EQ(cascadeFor(sheet, "p", "first", nullptr, &body, 1).textIndentPct, -1);
+  CHECK_EQ(cascadeFor(sheet, "p", "a b c", nullptr, &body, 1).sizePct, 0);
+  CHECK_EQ(cascadeFor(sheet, "p", "y", nullptr, &body, 1, "x").sizePct, 0);
+  // @media: the screen's, not a Kindle's, print's or one with features
+  CHECK(cascadeFor(sheet, "p", "kindle", nullptr, &body, 1).align == TextAlign::Center);
+  CHECK_EQ(cascadeFor(sheet, "p", "screen", nullptr, &body, 1).weightBold, 1);
+  CHECK_EQ(cascadeFor(sheet, "p", "nested", nullptr, &body, 1).styleItalic, 1);
+  CHECK_EQ(cascadeFor(sheet, "p", nullptr, nullptr, &body, 1).marginTopPct, -1);
+  // The body's justify is the reader's to choose, kept as the book's for bookAlign
+  CHECK(cascadeFor(sheet, "body", nullptr, nullptr).align == TextAlign::Reader);
+
+  // The same text whole hashes as it did in pieces
+  arena.reset();
+  CssStylesheetBuilder whole;
+  CHECK(whole.begin(arena));
+  whole.setFonts(&fonts, &keep, false);
+  whole.addText(big.data(), static_cast<uint32_t>(big.size()));
+  CHECK_EQ(whole.finish().contentHash, sheet.contentHash);
+}
+
+// A run's family travels in its style flags, and the chain draws it in that
+// family's faces where they have the letter, in the reader's where not.
+class CoverFont : public RenderFont {
+ public:
+  CoverFont(int16_t adv, uint32_t from, uint32_t to) : adv_(adv), from_(from), to_(to) {}
+  bool hasGlyph(uint32_t cp) const override { return cp >= from_ && cp <= to_; }
+  const GlyphBitmap* rasterize(uint32_t, uint16_t) override { return nullptr; }
+  int16_t advance(uint32_t, uint16_t, uint8_t) override { return adv_; }
+  int16_t lineHeight(uint16_t sizePx) override { return static_cast<int16_t>(sizePx + adv_); }
+  int16_t ascent(uint16_t sizePx) override { return static_cast<int16_t>(sizePx); }
+
+ private:
+  int16_t adv_;
+  uint32_t from_, to_;
+};
+
+void testFontChainFamilies() {
+  CoverFont reader(10, 0, 0x10FFFF), readerBold(11, 0, 0x10FFFF);
+  CoverFont janson(20, 'A', 'z'), jansonItalic(21, 'A', 'z'), mono(30, ' ', '~');
+  freeink::font::FontChain chain;
+  CHECK(chain.add(&reader));
+  CHECK(chain.add(&readerBold, StyleBold));
+  CHECK(chain.add(&janson, 1 << freeink::font::StyleFamilyShift));
+  CHECK(chain.add(&jansonItalic, StyleItalic | (1 << freeink::font::StyleFamilyShift)));
+  CHECK(chain.add(&mono, 2 << freeink::font::StyleFamilyShift));
+  const uint8_t f1 = 1 << freeink::font::StyleFamilyShift;
+  const uint8_t f2 = 2 << freeink::font::StyleFamilyShift;
+  uint8_t faceFlags = 0xFF;
+  CHECK(chain.fontFor('a', 0) == &reader);                       // the reader's text never in a book face
+  CHECK(chain.fontFor('a', StyleBold) == &readerBold);
+  CHECK(chain.fontFor('a', f1) == &janson);
+  CHECK(chain.fontFor('a', f1 | StyleItalic) == &jansonItalic);
+  CHECK(chain.fontFor('a', f1 | StyleBold, &faceFlags) == &janson);  // no bold Janson: its regular,
+  CHECK_EQ(faceFlags, 0);                                             // made bold as it's drawn
+  CHECK(chain.fontFor('1', f1) == &reader);                      // a letter Janson hasn't: the reader's
+  CHECK(chain.fontFor(0x3042, f2 | StyleBold) == &readerBold);   // ...in the style asked
+  CHECK(chain.fontFor('{', f2) == &mono);
+  CHECK_EQ(chain.advance('a', 16, f1), 20);
+  CHECK_EQ(chain.lineHeight(16), 26);                            // the reader's first face's
+  CHECK_EQ(chain.styleCoverage() & 0x04, 0x04);
+}
+
+// What family and alignment each paragraph's first run is laid out in.
+class FirstRunSink : public PageSink {
+ public:
+  struct Seen {
+    char word[16];
+    uint8_t family;
+    int16_t x;
+  };
+  Seen seen[16];
+  int count = 0;
+  bool onPage(const Page& page) override {
+    int16_t lastBaseline = -1;
+    for (uint16_t r = 0; r < page.runCount && count < 16; ++r) {
+      const PageTextRun& run = page.runs[r];
+      if (run.baselineY == lastBaseline) continue;
+      lastBaseline = run.baselineY;
+      Seen& s = seen[count++];
+      const uint16_t n = run.len < 15 ? run.len : 15;
+      std::memcpy(s.word, run.text, n);
+      s.word[n] = '\0';
+      s.family = static_cast<uint8_t>(run.styleFlags >> freeink::font::StyleFamilyShift);
+      s.x = run.x;
+    }
+    return true;
+  }
+  const Seen* find(const char* word) const {
+    for (int i = 0; i < count; ++i) {
+      if (std::strncmp(seen[i].word, word, std::strlen(word)) == 0) return &seen[i];
+    }
+    return nullptr;
+  }
+};
+
+// A chapter set in the book's own fonts, its body in the reader's unless the
+// reader asks for the book's; its body's justify the reader's alignment unless
+// the reader asks for the book's.
+void testBookFontsInLayout() {
+  static uint8_t sheetBuf[48 * 1024];
+  static uint8_t keepBuf[2 * 1024];
+  Arena sheetArena(sheetBuf, sizeof(sheetBuf));
+  Arena keep(keepBuf, sizeof(keepBuf));
+  CssFontTable fonts;
+  const char css[] =
+      "@font-face { font-family: Body; src: url(body.ttf) }\n"
+      "@font-face { font-family: Head; src: url(head.ttf) }\n"
+      "@font-face { font-family: Calibre; src: url(cal.ttf) }\n"
+      "p { font-family: Body; text-align: justify }\n"
+      "h1 { font-family: Head, sans-serif; text-align: center }\n"
+      ".calibre { font-family: Calibre }\n"
+      "p.sig { text-align: right }\n"
+      "p.code { font-family: monospace }\n";
+  for (int pass = 0; pass < 2; ++pass) {
+    sheetArena.reset();
+    CssStylesheetBuilder b;
+    CHECK(b.begin(sheetArena));
+    b.setReaderOwnsBody(true);
+    b.setFonts(&fonts, &keep, pass == 0);
+    b.addText(css, sizeof(css) - 1, "OEBPS/s.css");
+    if (pass == 1) {
+      static CssStylesheet sheet;
+      sheet = b.finish();
+      sheet.fonts = &fonts;
+      CHECK_EQ(fonts.familyCount, 3);
+      CHECK_EQ(fonts.bodyFamilies, 1);  // Body, named on bare p
+
+      const std::string xhtml =
+          "<html><body class=\"calibre\"><h1>Heading</h1>"
+          "<p>Bodytext and more words to fill out the line so that it wraps over several lines "
+          "and justification has something to do, more and more words.</p>"
+          "<p class=\"sig\">Signed</p><p class=\"code\">Codeline</p><div>Divtext</div></body></html>";
+      MemorySource source(xhtml);
+      ZipEntry entry = ZipEntryReader::rawEntry(static_cast<uint32_t>(xhtml.size()));
+      entry.name = "OEBPS/c.xhtml";
+      ZipCatalog zip;
+      FakeFont font;
+      for (int mode = 0; mode < 2; ++mode) {
+        LayoutParams params = stickyParams(font);
+        params.stylesheet = &sheet;
+        params.readerOwnsBody = true;
+        params.defaultAlign = TextAlign::Left;
+        params.bookBodyFont = mode == 1;
+        params.bookAlign = mode == 1;
+        FirstRunSink sink;
+        static uint8_t scratchBuf[512 * 1024];
+        Arena scratch(scratchBuf, sizeof(scratchBuf));
+        CHECK_EQ(static_cast<int>(ChapterLayout::layout(source, zip, entry, entry.name, params, scratch, sink)),
+                 static_cast<int>(BookStatus::Ok));
+        const FirstRunSink::Seen* head = sink.find("Heading");
+        const FirstRunSink::Seen* body = sink.find("Bodytext");
+        const FirstRunSink::Seen* sig = sink.find("Signed");
+        const FirstRunSink::Seen* code = sink.find("Codeline");
+        const FirstRunSink::Seen* div = sink.find("Divtext");
+        CHECK(head != nullptr && body != nullptr && sig != nullptr && code != nullptr && div != nullptr);
+        if (head == nullptr || body == nullptr || sig == nullptr || code == nullptr || div == nullptr) return;
+        CHECK_EQ(head->family, 2);                   // a heading's own font, either way
+        CHECK_EQ(body->family, mode == 1 ? 1 : 0);  // the body's: the book's only when asked
+        CHECK_EQ(div->family, mode == 1 ? 3 : 0);   // the <body>'s family (.calibre) is body text too
+        CHECK_EQ(code->family, 0);                   // a generic name: the reader's font
+        CHECK(sig->x > params.marginLeft + 300);     // right, either way
+        CHECK(head->x > params.marginLeft + 100);    // centred, either way
+      }
+    }
+  }
 }
 
 // Builds the fixture book's stylesheet the way an app would: every manifest
@@ -2205,6 +2496,9 @@ int main(int argc, char** argv) {
   testChapterLayoutSession();
   testCssUnit();
   testCssChains();
+  testCssFontsAndSelectors();
+  testFontChainFamilies();
+  testBookFontsInLayout();
   testStyledChapter();
   testDisplayAndBlockLinks();
   testInlineFontSizes();

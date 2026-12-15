@@ -669,6 +669,9 @@ class LayoutEngine : public XmlHandler {
     styleText_ = static_cast<char*>(scratch_.alloc(kStyleTextCap, 1));
     chapterCssOk_ = styleText_ != nullptr && chapterBuilder_.begin(scratch_, kMaxChapterRules);
     chapterBuilder_.setReaderOwnsBody(params_.readerOwnsBody);
+    // A chapter's <style> names the book's families; it declares none of its own
+    chapterBuilder_.setFonts(const_cast<CssFontTable*>(bookFonts()), nullptr, false);
+    bodyFamilies_ = bookFonts() != nullptr ? bookFonts()->bodyFamilies : 0;
     void* pageBlock = scratch_.alloc(kPageArenaCap, alignof(max_align_t));
     if (kShaping && (shapedAdv_ == nullptr || shapedFace_ == nullptr || shapeBuf_ == nullptr || glyphBuf_ == nullptr)) {
       return false;
@@ -710,13 +713,16 @@ class LayoutEngine : public XmlHandler {
       // Books style body{} heavily (font-size, text-align); apply it as the
       // root of the element stack.
       const char* bodyCls = attrLocal(atts, "class");
+      const char* bodyId = attrLocal(atts, "id");
       if (params_.stylesheet != nullptr) {
         CssDecl bodyDecl = elementDefaults("body");
-        bodyDecl.applyOver(cascadeFor(*params_.stylesheet, "body", bodyCls, nullptr));
+        bodyDecl.applyOver(cascadeFor(*params_.stylesheet, "body", bodyCls, nullptr, nullptr, 0, bodyId));
+        // The family the body is set in is the book's body text's, however the rule names it
+        if (bodyDecl.family > 0) bodyFamilies_ |= static_cast<uint8_t>(1u << (bodyDecl.family - 1));
         pushState(bodyDecl);
         latchParagraphFromStack();
       }
-      openElement(local, bodyCls);  // for "body.x p" and ".x p" chains
+      openElement(local, bodyCls, bodyId);  // for "body.x p" and ".x p" chains
       return;
     }
     ++depth_;
@@ -728,19 +734,20 @@ class LayoutEngine : public XmlHandler {
     CssDecl inlineDecl;
     bool hasInline = false;
     if (styleAttr != nullptr) {
-      inlineDecl = parseInlineStyle(styleAttr);
+      inlineDecl = parseInlineStyle(styleAttr, bookFonts());
       hasInline = true;
     }
     const char* cls = attrLocal(atts, "class");
+    const char* elemId = attrLocal(atts, "id");
     if (params_.stylesheet != nullptr) {
-      decl.applyOver(cascadeFor(*params_.stylesheet, local, cls, nullptr, elems_, elemCount_));
+      decl.applyOver(cascadeFor(*params_.stylesheet, local, cls, nullptr, elems_, elemCount_, elemId));
     }
     if (chapterSheet_.ruleCount > 0) {
-      decl.applyOver(cascadeFor(chapterSheet_, local, cls, nullptr, elems_, elemCount_));
+      decl.applyOver(cascadeFor(chapterSheet_, local, cls, nullptr, elems_, elemCount_, elemId));
     }
     if (hasInline) decl.applyOver(inlineDecl);
     pushState(decl);
-    openElement(local, cls);
+    openElement(local, cls, elemId);
     // A block by its tag, or by its CSS (a <span> or <a> with display:block, flex…). Kept with
     // its state for its end, which has no CSS to go by
     const bool block = isBlockElement(local) || decl.displayBlock == 1;
@@ -752,8 +759,8 @@ class LayoutEngine : public XmlHandler {
     }
 
     // id="" anchors: record the chapter char offset for link/footnote jumps.
-    if (const char* id = attrLocal(atts, "id")) {
-      sink_.onAnchor(ZipCatalog::hashPath(id), parCharBase_ + countChars(parText_, parLen_));
+    if (elemId != nullptr) {
+      sink_.onAnchor(ZipCatalog::hashPath(elemId), parCharBase_ + countChars(parText_, parLen_));
     }
     if (strcmp(local, "a") == 0) {
       const char* href = attrLocal(atts, "href");
@@ -935,10 +942,19 @@ class LayoutEngine : public XmlHandler {
       if (decl.vertAlign == 1) next.flags |= StyleSuperscript;
       if (decl.vertAlign == 2) next.flags |= StyleSubscript;
     }
-    if (decl.align == TextAlign::Reader) {
-      next.align = params_.defaultAlign;
+    if (decl.align == TextAlign::Reader || decl.align == TextAlign::ReaderLeft) {
+      // Body text: the reader's alignment, or the book's own where the reader asks for it
+      next.align = !params_.bookAlign ? params_.defaultAlign
+                   : decl.align == TextAlign::Reader ? TextAlign::Justify
+                                                     : TextAlign::Left;
     } else if (decl.align != TextAlign::Inherit) {
       next.align = decl.align;
+    }
+    if (decl.family >= 0) {
+      // The book's own font, but for its body text's where the reader's font is wanted for that
+      uint8_t family = static_cast<uint8_t>(decl.family);
+      if (family > 0 && !params_.bookBodyFont && (bodyFamilies_ & (1u << (family - 1))) != 0) family = 0;
+      next.flags = static_cast<uint8_t>((next.flags & ~font::StyleFamilyMask) | (family << font::StyleFamilyShift));
     }
     if (decl.textIndentPct >= 0) next.textIndentPct = decl.textIndentPct;
     if (decl.displayNone == 1) next.displayNone = true;
@@ -951,9 +967,9 @@ class LayoutEngine : public XmlHandler {
 
   // The open elements, outermost first, for descendant selectors. Deeper
   // levels than fit are counted, so the stack stays in step.
-  void openElement(const char* local, const char* cls) {
+  void openElement(const char* local, const char* cls, const char* id = nullptr) {
     if (elemCount_ < kMaxElemDepth) {
-      cssElementFor(&elems_[elemCount_++], local, cls);
+      cssElementFor(&elems_[elemCount_++], local, cls, id);
     } else {
       ++elemOverflow_;
     }
@@ -2105,6 +2121,11 @@ class LayoutEngine : public XmlHandler {
   bool chapterCssOk_ = false;
   CssStylesheetBuilder chapterBuilder_;
   CssStylesheet chapterSheet_{};
+  uint8_t bodyFamilies_ = 0;  // the book's families its body text is set in (CssFontTable::bodyFamilies)
+
+  const CssFontTable* bookFonts() const {
+    return params_.stylesheet != nullptr ? params_.stylesheet->fonts : nullptr;
+  }
   char parLinkPath_[kMaxLinksPerPar][160];
   char parLinkFrag_[kMaxLinksPerPar][48];
   char openLinkPath_[160];  // the <a> open now, if linkOpen_

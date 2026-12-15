@@ -122,8 +122,15 @@ class TtfFont : public RasterFont {
 // height and ascent come from the first registered face so mixed-style
 // lines share a stable baseline grid. Kerning applies only when both
 // codepoints resolve to the same face.
+// Faces chosen a codepoint at a time: of the style asked, else the nearest, of
+// the first face that has the letter. Faces added with a family in their
+// style flags (StyleFamilyMask) are a book's own font: text of that family
+// is drawn in them where they have the letter, and in family 0's otherwise;
+// text of family 0 never is. Line height and ascent are the first face's.
 class FontChain : public Font {
  public:
+  static constexpr uint8_t kMaxFaces = 20;
+
   bool add(RasterFont* font, uint8_t styleFlags = StyleNone);
 
   int16_t advance(uint32_t codepoint, uint16_t sizePx, uint8_t styleFlags) override;
@@ -165,7 +172,7 @@ class FontChain : public Font {
     RasterFont* font;
     uint8_t flags;
   };
-  Entry entries_[8] = {};
+  Entry entries_[kMaxFaces] = {};
   uint8_t count_ = 0;
   uint8_t coverage_ = 0;
 };

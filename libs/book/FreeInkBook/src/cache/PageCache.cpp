@@ -64,7 +64,10 @@ static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t
 // Bump when layout BEHAVIOR changes without a format change (ligatures,
 // breaking rules, spacing math) — stale caches would otherwise render with
 // mismatched widths after a firmware update.
-constexpr uint32_t kLayoutRevision = 12;  // 12: display:block (flex, list-item…) starts a paragraph,
+constexpr uint32_t kLayoutRevision = 13;  // 13: #id selectors, two classes on one step, @media
+                                          // for the screen and sheets over 64 KB styled; a
+                                          // run's family in its style flags (font-family)
+                                          // (12: display:block (flex, list-item…) starts a paragraph,
                                           // an <a> links every paragraph inside it, and a
                                           // link's words on a line are one box
                                           // (11: CSS descendant chains match their ancestors
@@ -93,6 +96,7 @@ uint32_t layoutGenerationHash(const LayoutParams& params, uint32_t fontFingerpri
   hash = hashMix(hash, static_cast<uint32_t>(params.lineSpacingPct) << 16 | params.paragraphSpacingPct);
   hash = hashMix(hash, params.embeddedStyles ? 1u : 0u);
   hash = hashMix(hash, params.readerOwnsBody ? 1u : 0u);
+  hash = hashMix(hash, (params.bookAlign ? 1u : 0u) | (params.bookBodyFont ? 2u : 0u));
   hash = hashMix(hash, params.focusReading ? 1u : 0u);
   hash = hashMix(hash, static_cast<uint32_t>(params.orphanLines) << 8 | params.widowLines);
   hash = hashMix(hash, params.stylesheet != nullptr ? params.stylesheet->contentHash : 0);

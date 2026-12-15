@@ -7,17 +7,25 @@
 // tokenizer is tolerant by design: unknown properties, selectors, at-rules,
 // and units are skipped, never fatal.
 //
-// Supported selectors: element, .class, element.class, and descendant or
-// child chains of those ("div.verse p", ".note > p"), up to
-// kCssMaxAncestors steps above the element. A child combinator matches as a
-// descendant one. A selector using anything else (#id, :pseudo, [attr],
-// sibling combinators, several classes on one step) is dropped whole, so it
+// Supported selectors: element, .class, #id, element.class, element#id, two
+// classes on one step (p.first.noindent), and descendant or child chains of
+// those ("div.verse p", ".note > p", "#chapter-3 p"), up to kCssMaxAncestors
+// steps above the element. A child combinator matches as a descendant one. A
+// selector using anything else (:pseudo, [attr], sibling combinators, three
+// classes on one step, an id and a class on one step) is dropped whole, so it
 // never styles elements it was not written for. Rules apply in specificity
-// order (classes, then elements, counted over the whole chain), then
+// order (ids, then classes, then elements, counted over the whole chain), then
 // document order; inline style comes last.
 //
+// At-rules: @media blocks apply when their query is for the screen (all,
+// screen, not amzn-mobi…; a query with features in parentheses, print, speech
+// or a Kindle's own type does not); @font-face is read into the book's font
+// table (CssFontTable); the rest are skipped. A sheet of any size is read, a
+// piece at a time.
+//
 // Supported properties: font-size (em/%/px/pt/rem + keywords), font-weight,
-// font-style, text-align, text-indent (em/px), margin-left/margin-top/
+// font-style, font-family (a book's own @font-face families, else the
+// reader's font), text-align, text-indent (em/px), margin-left/margin-top/
 // margin-bottom (em/px, also via the margin shorthand), display:none.
 
 #include <stdint.h>
@@ -30,9 +38,43 @@
 namespace freeink {
 namespace book {
 
-// Reader: the body text's alignment, as the reader chose it (LayoutParams::
-// defaultAlign); see CssStylesheetBuilder::setReaderOwnsBody.
-enum class TextAlign : uint8_t { Inherit = 0, Left, Right, Center, Justify, Reader };
+// Reader and ReaderLeft: body text the book sets justified, or left: the
+// reader's chosen alignment (LayoutParams::defaultAlign), or the book's own
+// where the reader asks for that (LayoutParams::bookAlign); see
+// CssStylesheetBuilder::setReaderOwnsBody.
+enum class TextAlign : uint8_t { Inherit = 0, Left, Right, Center, Justify, Reader, ReaderLeft };
+
+// A book's own fonts, as its @font-face rules declare them. Families are
+// numbered from 1 in the order they are first declared, at most
+// kCssMaxFamilies of them; 0 is the reader's font. Text carries its family in
+// its style flags (font::StyleFamilyShift), so a page run's family is kept
+// wherever its style is.
+constexpr uint8_t kCssMaxFamilies = 7;
+constexpr uint8_t kCssMaxFaces = 16;
+
+struct CssFontFace {
+  uint8_t family;      // 1..kCssMaxFamilies
+  uint8_t styleFlags;  // StyleBold and StyleItalic, as its font-weight and font-style say
+  const char* href;    // the font file's path in the container
+};
+
+struct CssFontTable {
+  uint32_t familyHashes[kCssMaxFamilies] = {};  // family i+1's name, hashed (cssFamilyHash)
+  uint8_t familyCount = 0;
+  CssFontFace faces[kCssMaxFaces] = {};
+  uint8_t faceCount = 0;
+  // Families the book sets its body text in: bit (family - 1) for each named
+  // on a bare html, body or p rule. Layout adds the one the <body> element
+  // gets from any rule (body.x, .x on it).
+  uint8_t bodyFamilies = 0;
+
+  // The family a name is, or 0 if the book declares no face of it.
+  uint8_t family(uint32_t nameHash) const;
+};
+
+// A family name as font-family and @font-face give it, hashed: quotes and
+// surrounding space taken off, ASCII letters folded to lower case.
+uint32_t cssFamilyHash(const char* name, uint32_t len);
 
 // One declaration block with per-property "set" sentinels so later rules
 // override only what they declare.
@@ -51,6 +93,7 @@ struct CssDecl {
                                // 0 = flows inline (inline, inline-block…)
   int8_t underline = -1;       // -1 unset, 0 none, 1 underline
   int8_t vertAlign = -1;       // -1 unset, 0 baseline, 1 super, 2 sub
+  int8_t family = -1;          // -1 unset, 0 the reader's font, 1.. a book family (CssFontTable)
 
   // Applies every property `over` declares on top of this one.
   void applyOver(const CssDecl& over);
@@ -59,11 +102,18 @@ struct CssDecl {
 constexpr uint8_t kCssMaxAncestors = 3;
 constexpr uint8_t kCssMaxClasses = 4;  // class tokens matched per element
 
-// One step of a selector: an element, a class, or both.
+// One step of a selector: an element, a class, or both. Where the rule's
+// stepKinds say so, classHash is instead the step's id, or the sum of its two
+// classes' hashes.
 struct CssSimpleSelector {
   uint32_t elemHash;   // 0 = any element
   uint32_t classHash;  // 0 = no class requirement
 };
+
+// CssRule::stepKinds: for the subject (step 0) and each ancestor (step a + 1),
+// bit `step` if its classHash is an id, bit `step + 4` if it is two classes.
+constexpr uint8_t kCssStepId = 0x01;
+constexpr uint8_t kCssStepTwoClasses = 0x10;
 
 struct CssRule {
   uint32_t elemHash;   // 0 = any element
@@ -71,23 +121,27 @@ struct CssRule {
   // Steps the element must be inside, nearest first ("div.a p" has div.a).
   CssSimpleSelector ancestors[kCssMaxAncestors];
   uint8_t ancestorCount;
+  uint8_t stepKinds;
   CssDecl decl;
 };
 
 // An open element, as descendant selectors see it.
 struct CssElement {
   uint32_t elemHash;
+  uint32_t idHash;  // 0 = no id
   uint32_t classHashes[kCssMaxClasses];
   uint8_t classCount;
 };
 
-// Fills `out` from an element's local name and raw class attribute.
-void cssElementFor(CssElement* out, const char* elementLocalName, const char* classAttr);
+// Fills `out` from an element's local name and raw class and id attributes.
+void cssElementFor(CssElement* out, const char* elementLocalName, const char* classAttr,
+                   const char* idAttr = nullptr);
 
 struct CssStylesheet {
   const CssRule* rules = nullptr;
   uint16_t ruleCount = 0;
   uint32_t contentHash = 0;  // folds into the layout generation hash
+  const CssFontTable* fonts = nullptr;  // the book's own fonts, if it declares any
 };
 
 // Accumulates rules from one or more CSS files into a single stylesheet.
@@ -99,12 +153,21 @@ class CssStylesheetBuilder {
   // Holds at most `maxRules` rules (kMaxRules, 512, at most), from `arena`.
   bool begin(Arena& arena, uint16_t maxRules = kMaxRules);
 
-  // Parses one CSS entry from the container. Sheets larger than the internal
-  // read cap are skipped (counted, not fatal). Scratch is released on return.
+  // Parses one CSS entry from the container, a piece at a time, so a sheet
+  // of any size is read in a fixed amount of scratch. Scratch is released on
+  // return.
   BookStatus addSheet(BookSource& source, const ZipEntry& entry, Arena& scratch);
 
-  // Parses raw CSS text (for tests or <style> blocks).
-  void addText(const char* css, uint32_t len);
+  // Parses raw CSS text (for tests or <style> blocks). `sheetPath` is the
+  // container path @font-face urls are relative to (nullptr: the root).
+  void addText(const char* css, uint32_t len, const char* sheetPath = nullptr);
+
+  // A book's own fonts. With `collect`, @font-face rules are read into
+  // `table`, their files' paths kept in `keep`, and nothing else is: a host
+  // passes every sheet once so, then again without, for font-family to find
+  // the families wherever in the sheets they were declared. Without, the
+  // table is only read (a chapter's <style> blocks name the book's families).
+  void setFonts(CssFontTable* table, Arena* keep, bool collect);
 
   CssStylesheet finish();
 
@@ -118,6 +181,12 @@ class CssStylesheetBuilder {
   uint16_t skippedSheets() const { return skippedSheets_; }
 
  private:
+  // Parses the rules wholly in `css`, and returns how many bytes they take:
+  // all of it when `last`, else up to the end of the last whole rule, the
+  // rest to be parsed with more of the sheet after it.
+  uint32_t parseRules(const char* css, uint32_t len, bool last, const char* sheetPath);
+  void addFontFace(const char* decls, uint32_t len, const char* sheetPath);
+
   Arena* arena_ = nullptr;
   uint16_t maxRules_ = 0;
   CssRule* rules_ = nullptr;
@@ -125,20 +194,25 @@ class CssStylesheetBuilder {
   uint16_t skippedSheets_ = 0;
   uint32_t contentHash_ = 2166136261u;
   bool readerOwnsBody_ = false;
+  CssFontTable* fonts_ = nullptr;
+  Arena* keep_ = nullptr;
+  bool collectFonts_ = false;
 };
 
-// Parses an inline style="" attribute value.
-CssDecl parseInlineStyle(const char* text);
+// Parses an inline style="" attribute value; font-family finds the book's
+// families in `fonts` (nullptr: font-family is passed over).
+CssDecl parseInlineStyle(const char* text, const CssFontTable* fonts = nullptr);
 
 // Resolves the cascade for one element: rules matching (element, any of the
-// element's classes, and the ancestors a chain names) are applied in
-// specificity then document order, then `inline` last. `classAttr` is the
-// raw class attribute (may be nullptr). `ancestors` are the open elements
-// around it, outermost first, `ancestorCount` of them; with none, a rule that
-// names ancestors never matches.
+// element's classes, its id, and the ancestors a chain names) are applied in
+// specificity then document order, then `inline` last. `classAttr` and
+// `idAttr` are the raw attributes (may be nullptr). `ancestors` are the open
+// elements around it, outermost first, `ancestorCount` of them; with none, a
+// rule that names ancestors never matches.
 CssDecl cascadeFor(const CssStylesheet& sheet, const char* elementLocalName,
                    const char* classAttr, const CssDecl* inlineDecl,
-                   const CssElement* ancestors = nullptr, uint32_t ancestorCount = 0);
+                   const CssElement* ancestors = nullptr, uint32_t ancestorCount = 0,
+                   const char* idAttr = nullptr);
 
 }  // namespace book
 }  // namespace freeink

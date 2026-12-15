@@ -18,7 +18,10 @@
 namespace freeink {
 namespace font {
 
-// Per-run style bits, kept small enough to live in every page text run.
+// Per-run style bits, kept small enough to live in every page text run. The
+// top three are the run's family: 0 the reader's font, 1 to 7 one of a book's
+// own (a FontChain's faces added with that family), so a run keeps its family
+// wherever its style goes, page caches included.
 enum StyleFlags : uint8_t {
   StyleNone = 0,
   StyleBold = 1u << 0,
@@ -26,7 +29,9 @@ enum StyleFlags : uint8_t {
   StyleUnderline = 1u << 2,
   StyleSuperscript = 1u << 3,
   StyleSubscript = 1u << 4,
+  StyleFamilyMask = 0xE0,
 };
+constexpr uint8_t StyleFamilyShift = 5;
 
 struct GlyphBitmap {
   const uint8_t* pixels;  // w*h, 8-bit coverage (0 = transparent)

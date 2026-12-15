@@ -207,35 +207,42 @@ const GlyphBitmap* TtfFont::rasterize(uint32_t codepoint, uint16_t sizePx) {
 // --- FontChain -----------------------------------------------------------------
 
 bool FontChain::add(RasterFont* font, uint8_t styleFlags) {
-  if (font == nullptr || count_ >= 8) return false;
-  entries_[count_++] = {font, static_cast<uint8_t>(styleFlags & (StyleBold | StyleItalic))};
-  coverage_ |= entries_[count_ - 1].flags == 0 ? 0x04 : entries_[count_ - 1].flags;
+  if (font == nullptr || count_ >= kMaxFaces) return false;
+  entries_[count_++] = {font, static_cast<uint8_t>(styleFlags & (StyleBold | StyleItalic | StyleFamilyMask))};
+  const uint8_t flags = entries_[count_ - 1].flags;
+  if ((flags & StyleFamilyMask) == 0) coverage_ |= flags == 0 ? 0x04 : flags;
   return true;
 }
 
 RasterFont* FontChain::fontFor(uint32_t codepoint, uint8_t styleFlags,
                                uint8_t* faceFlagsOut) {
   const uint8_t want = styleFlags & (StyleBold | StyleItalic);
+  const uint8_t family = styleFlags & StyleFamilyMask;
   RasterFont* best = nullptr;
   uint8_t bestFlags = 0;
-  int bestScore = -1;
-  for (uint8_t i = 0; i < count_; ++i) {
-    if (!entries_[i].font->hasGlyph(codepoint)) continue;
-    const uint8_t have = entries_[i].flags;
-    int score;
-    if (have == want) score = 3;                        // exact style
-    else if (have != 0 && (have & want) == have) score = 2;  // subset (bold for bold-italic)
-    else if (have == 0) score = 1;                      // regular fallback
-    else score = 0;                                     // wrong style, right glyph
-    if (score > bestScore) {
-      bestScore = score;
-      best = entries_[i].font;
-      bestFlags = have;
+  // A book family's faces first, where the text is of one; the reader's (family 0) after
+  for (uint8_t pass = family != 0 ? 0 : 1; pass < 2 && best == nullptr; ++pass) {
+    const uint8_t wanted = pass == 0 ? family : 0;
+    int bestScore = -1;
+    for (uint8_t i = 0; i < count_; ++i) {
+      if ((entries_[i].flags & StyleFamilyMask) != wanted) continue;
+      if (!entries_[i].font->hasGlyph(codepoint)) continue;
+      const uint8_t have = entries_[i].flags & (StyleBold | StyleItalic);
+      int score;
+      if (have == want) score = 3;                        // exact style
+      else if (have != 0 && (have & want) == have) score = 2;  // subset (bold for bold-italic)
+      else if (have == 0) score = 1;                      // regular fallback
+      else score = 0;                                     // wrong style, right glyph
+      if (score > bestScore) {
+        bestScore = score;
+        best = entries_[i].font;
+        bestFlags = have;
+      }
     }
   }
   if (best == nullptr && count_ > 0) {
     best = entries_[0].font;
-    bestFlags = entries_[0].flags;
+    bestFlags = entries_[0].flags & (StyleBold | StyleItalic);
   }
   if (faceFlagsOut != nullptr) *faceFlagsOut = bestFlags;
   return best;
@@ -257,7 +264,7 @@ int32_t FontChain::shape(const char* text, uint32_t len, uint16_t sizePx, uint8_
   RasterFont* font = fontFor(first, styleFlags, &flags);
   if (font == nullptr) return -1;
   for (uint8_t i = 0; i < count_; ++i) {
-    if (entries_[i].font == font && entries_[i].flags == flags) {
+    if (entries_[i].font == font && (entries_[i].flags & (StyleBold | StyleItalic)) == flags) {
       if (face != nullptr) *face = i;
       break;
     }
