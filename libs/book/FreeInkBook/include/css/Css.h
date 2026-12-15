@@ -64,8 +64,10 @@ struct CssFontTable {
   CssFontFace faces[kCssMaxFaces] = {};
   uint8_t faceCount = 0;
   // Families the book sets its body text in: bit (family - 1) for each named
-  // on a bare html, body or p rule. Layout adds the one the <body> element
-  // gets from any rule (body.x, .x on it).
+  // on a bare html, body or p rule; where none is, the family most of its
+  // rules name, if it is well ahead of every other name (as books made in
+  // InDesign set paragraphs in classes: .indent, .noindent…). Layout adds the
+  // one the <body> element gets from any rule (body.x, .x on it).
   uint8_t bodyFamilies = 0;
 
   // The family a name is, or 0 if the book declares no face of it.
@@ -197,6 +199,8 @@ class CssStylesheetBuilder {
   CssFontTable* fonts_ = nullptr;
   Arena* keep_ = nullptr;
   bool collectFonts_ = false;
+  // How many rules (headings' aside) name each family, 0 being any name not the book's
+  uint16_t familyRules_[kCssMaxFamilies + 1] = {};
 };
 
 // Parses an inline style="" attribute value; font-family finds the book's

@@ -801,6 +801,38 @@ void testCssFontsAndSelectors() {
   CHECK_EQ(whole.finish().contentHash, sheet.contentHash);
 }
 
+// The body's family guessed from the rules where no bare rule names it, as an
+// InDesign book's classes do; not where it isn't well ahead.
+void testBodyFamilyGuess() {
+  static uint8_t buf[48 * 1024];
+  static uint8_t keepBuf[2 * 1024];
+  const char* sheets[] = {
+      // Janson 5 of 8: the body's
+      "@font-face { font-family: J; src: url(j.otf) } @font-face { font-family: T; src: url(t.otf) }\n"
+      ".indent, .noindent, .quote { font-family: J } .hang, .bq { font-family: J }\n"
+      ".h2, .h3 { font-family: T } h1 { font-family: T } h2 { font-family: T } .code { font-family: monospace }\n",
+      // A heading font only, the body silent: not the body's
+      "@font-face { font-family: T; src: url(t.otf) }\n"
+      "h1, h2, h3 { font-family: T } .chapter, .title, .part { font-family: T } p.x { font-family: serif }\n"
+      ".a, .b, .c, .d { font-family: Georgia }\n",
+  };
+  const uint8_t expected[] = {1, 0};
+  for (int i = 0; i < 2; ++i) {
+    Arena arena(buf, sizeof(buf));
+    Arena keep(keepBuf, sizeof(keepBuf));
+    CssFontTable fonts;
+    for (int pass = 0; pass < 2; ++pass) {
+      arena.reset();
+      CssStylesheetBuilder b;
+      CHECK(b.begin(arena));
+      b.setFonts(&fonts, &keep, pass == 0);
+      b.addText(sheets[i], static_cast<uint32_t>(std::strlen(sheets[i])));
+      b.finish();
+    }
+    CHECK_EQ(fonts.bodyFamilies, expected[i]);
+  }
+}
+
 // A run's family travels in its style flags, and the chain draws it in that
 // family's faces where they have the letter, in the reader's where not.
 class CoverFont : public RenderFont {
@@ -2498,6 +2530,7 @@ int main(int argc, char** argv) {
   testCssChains();
   testCssFontsAndSelectors();
   testFontChainFamilies();
+  testBodyFamilyGuess();
   testBookFontsInLayout();
   testStyledChapter();
   testDisplayAndBlockLinks();

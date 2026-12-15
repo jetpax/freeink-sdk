@@ -299,6 +299,8 @@ bool parseSimpleSelector(const char* sel, uint32_t len, uint32_t* elemHash,
 }
 
 const uint32_t kHashP = fnv1a("p", 1);
+const uint32_t kHashHeadings[] = {fnv1a("h1", 2), fnv1a("h2", 2), fnv1a("h3", 2),
+                                  fnv1a("h4", 2), fnv1a("h5", 2), fnv1a("h6", 2)};
 const uint32_t kHashBody = fnv1a("body", 4);
 const uint32_t kHashHtml = fnv1a("html", 4);
 
@@ -699,6 +701,11 @@ uint32_t CssStylesheetBuilder::parseRules(const char* css, uint32_t len, bool la
         if (bodyText && rule.decl.family > 0 && keep_ != nullptr) {
           fonts_->bodyFamilies |= static_cast<uint8_t>(1u << (rule.decl.family - 1));
         }
+        if (rule.decl.family >= 0) {
+          bool heading = false;
+          for (uint32_t h : kHashHeadings) heading = heading || rule.elemHash == h;
+          if (!heading && familyRules_[rule.decl.family] < 0xFFFF) ++familyRules_[rule.decl.family];
+        }
         if (readerOwnsBody_) {
           if (rule.decl.align == TextAlign::Justify) {
             rule.decl.align = TextAlign::Reader;
@@ -762,6 +769,19 @@ BookStatus CssStylesheetBuilder::addSheet(BookSource& source, const ZipEntry& en
 }
 
 CssStylesheet CssStylesheetBuilder::finish() {
+  // No rule names the body's family outright: the one most rules name, if it
+  // has four at least and more than every other name together
+  if (fonts_ != nullptr && keep_ != nullptr && !collectFonts_ && fonts_->bodyFamilies == 0) {
+    uint8_t best = 0;
+    uint32_t all = 0;
+    for (uint8_t f = 0; f <= kCssMaxFamilies; ++f) {
+      all += familyRules_[f];
+      if (f > 0 && familyRules_[f] > familyRules_[best]) best = f;
+    }
+    if (best > 0 && familyRules_[best] >= 4 && familyRules_[best] * 2 > all) {
+      fonts_->bodyFamilies = static_cast<uint8_t>(1u << (best - 1));
+    }
+  }
   CssStylesheet sheet;
   sheet.rules = rules_;
   sheet.ruleCount = ruleCount_;
