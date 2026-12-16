@@ -356,8 +356,11 @@ FT_BEGIN_HEADER
    *   in your 'psnames' module.  The Type~1 driver will not be able to
    *   synthesize a Unicode charmap out of the glyphs found in the fonts.
    */
-/* FreeInkFont: the AGL is the bulk of psnames' ~64KB; it goes with it. */
-#if FREEINK_FONT_ENABLE_PSNAMES || FREEINK_FONT_ENABLE_CFF
+/* FreeInkFont: the AGL is the bulk of psnames' ~64KB; it goes with it. A lean
+ * CFF build (FREEINK_FONT_CFF_LEAN) leaves it out: an OpenType CFF font (.otf)
+ * carries its own cmap, and only a bare CFF or Type 1 font, which nothing here
+ * opens, needs a charmap made from its glyph names. */
+#if FREEINK_FONT_ENABLE_PSNAMES || (FREEINK_FONT_ENABLE_CFF && !FREEINK_FONT_CFF_LEAN)
 #define FT_CONFIG_OPTION_ADOBE_GLYPH_LIST
 #endif
 
@@ -848,6 +851,10 @@ FT_BEGIN_HEADER
    * unable to produce kerning distances.
    */
 #undef T1_CONFIG_OPTION_NO_AFM
+/* FreeInkFont: there is no Type 1 driver, so a lean CFF build has no AFM reader */
+#if FREEINK_FONT_CFF_LEAN
+#define T1_CONFIG_OPTION_NO_AFM
+#endif
 
 
   /**************************************************************************

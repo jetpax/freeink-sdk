@@ -7,7 +7,10 @@
  * (FT_Get_Glyph_Name / AGL Unicode synthesis), which a codepoint-driven cmap
  * renderer never performs — at ~64KB of text (mostly the Adobe Glyph List)
  * it would be the largest module in this build, with no TrueType
- * functionality attached. CFF needs psnames, psaux, and pshinter. */
+ * functionality attached. CFF needs psnames, psaux, and pshinter; a lean CFF
+ * build (FREEINK_FONT_CFF_LEAN) has no pshinter, the font's own PostScript
+ * hints, as its glyphs are hinted by the auto-hinter (FT_LOAD_FORCE_AUTOHINT)
+ * or not at all, and the CFF driver goes on without it. */
 #if FREEINK_FONT_ENABLE_PSNAMES || FREEINK_FONT_ENABLE_CFF
 FT_USE_MODULE( FT_Module_Class, psnames_module_class )
 #endif
@@ -15,7 +18,9 @@ FT_USE_MODULE( FT_Module_Class, sfnt_module_class )
 FT_USE_MODULE( FT_Driver_ClassRec, tt_driver_class )
 #if FREEINK_FONT_ENABLE_CFF
 FT_USE_MODULE( FT_Module_Class, psaux_module_class )
+#if !FREEINK_FONT_CFF_LEAN
 FT_USE_MODULE( FT_Module_Class, pshinter_module_class )
+#endif
 FT_USE_MODULE( FT_Driver_ClassRec, cff_driver_class )
 #endif
 FT_USE_MODULE( FT_Renderer_Class, ft_smooth_renderer_class )

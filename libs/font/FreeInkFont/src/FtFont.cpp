@@ -27,8 +27,13 @@ namespace font {
 namespace {
 FtFont::MemoryCallbacks g_memoryCallbacks{};
 
+uint32_t g_refused = 0;  // allocationFailures()
+
 void* fontAlloc(const size_t size) {
-  return g_memoryCallbacks.allocate ? g_memoryCallbacks.allocate(g_memoryCallbacks.context, size) : fiFontMalloc(size);
+  void* block =
+      g_memoryCallbacks.allocate ? g_memoryCallbacks.allocate(g_memoryCallbacks.context, size) : fiFontMalloc(size);
+  if (block == nullptr && size > 0) ++g_refused;
+  return block;
 }
 void fontFree(void* block) {
   if (g_memoryCallbacks.deallocate)
@@ -37,8 +42,11 @@ void fontFree(void* block) {
     fiFontFree(block);
 }
 void* fontRealloc(void* block, const size_t oldSize, const size_t newSize) {
-  return g_memoryCallbacks.reallocate ? g_memoryCallbacks.reallocate(g_memoryCallbacks.context, block, oldSize, newSize)
-                                      : fiFontRealloc(block, newSize);
+  void* moved = g_memoryCallbacks.reallocate
+                    ? g_memoryCallbacks.reallocate(g_memoryCallbacks.context, block, oldSize, newSize)
+                    : fiFontRealloc(block, newSize);
+  if (moved == nullptr && newSize > 0) ++g_refused;
+  return moved;
 }
 
 // FreeType memory hooks use either the caller's bounded allocator or the
@@ -591,6 +599,8 @@ const uint8_t* FtFont::expandMonoCoverage(const void* ftBitmapPtr) {
   }
   return monoBuf_;
 }
+
+uint32_t FtFont::allocationFailures() { return g_refused; }
 
 bool FtFont::ensureSize26_6(const uint32_t pixelSize26_6) {
   if (!face_ || pixelSize26_6 < 64 || pixelSize26_6 > 0xFFFFFFu) return false;

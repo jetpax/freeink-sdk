@@ -75,6 +75,12 @@ class FtFont : public RasterFont {
   };
   static bool configureMemory(const MemoryCallbacks* callbacks);
 
+  // How many blocks the font engine has been refused, FreeType's own included, since it
+  // started: it only ever goes up. A glyph that couldn't be loaded for want of memory is
+  // measured as nothing, so text laid out while this rose is wrong (a chapter came out a
+  // third of its length, with no error), and a caller can compare it before and after.
+  static uint32_t allocationFailures();
+
   FtFont() = default;
   ~FtFont();
   FtFont(const FtFont&) = delete;

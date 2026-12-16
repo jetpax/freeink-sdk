@@ -51,7 +51,10 @@ the first FreeType-backed operation.
 
 Define `FREEINK_FONT_ENABLE_CFF=1` to include the OpenType CFF driver and its
 PostScript helpers. It is opt-in so TrueType-only builds keep their existing
-code and memory budget.
+code and memory budget. With `FREEINK_FONT_CFF_LEAN=1` as well it leaves out
+the Adobe Glyph List, the PostScript hinter and the AFM reader: OpenType CFF
+fonts (.otf) still open, with their own cmap, hinted by the auto-hinter or not
+at all.
 
 Cache sizes are tunable via `-DFREEINK_FONT_ADVANCE_SLOTS` /
 `-DFREEINK_FONT_GLYPH_SLOTS` (defaults 512 / 128).
