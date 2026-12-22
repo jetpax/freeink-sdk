@@ -21,13 +21,20 @@
 namespace freeink {
 namespace book {
 
+// A ZipEntry's method beyond ZIP's own two, for an entry META-INF/encryption.xml lists as
+// AES-CBC: it is stored in the ZIP, its first 16 bytes the IV, and under the cipher its data
+// is deflated (the OCF default), or is the content itself. Book::open gives a protected entry
+// one of these, and its uncompressedSize the content's own length, which the ZIP doesn't say.
+constexpr uint16_t kMethodAesStored = 0x0100;
+constexpr uint16_t kMethodAesDeflate = 0x0108;
+
 struct ZipEntry {
   const char* name = nullptr;  // path inside the container, arena-owned
   uint32_t nameHash = 0;       // FNV-1a of name
   uint32_t compressedSize = 0;
   uint32_t uncompressedSize = 0;
   uint32_t localHeaderOffset = 0;
-  uint16_t method = 0;         // 0 = stored, 8 = deflate
+  uint16_t method = 0;         // 0 = stored, 8 = deflate, or kMethodAes...
 };
 
 // find()/findByHash() are virtual so an SD-backed catalog (BookCatalog) can
@@ -49,6 +56,9 @@ class ZipCatalog {
   const ZipEntry* entry(size_t index) const {
     return index < count_ ? &entries_[index] : nullptr;
   }
+  // An entry to change, as Book::open does for one the encryption manifest lists.
+  ZipEntry* mutableEntryByHash(uint32_t nameHash);
+  ZipEntry* mutableEntry(size_t index) { return index < count_ ? &entries_[index] : nullptr; }
   BookSource* source() const { return source_; }
 
   static uint32_t hashPath(const char* path);
@@ -94,9 +104,18 @@ class ZipEntryReader {
   uint32_t totalProduced() const { return produced_; }
   const ZipEntry* entry() const { return entry_; }
 
+  // How long a protected entry's content is: read from the last block's padding where the
+  // content was stored under the cipher, and by reading it through once where it was deflated.
+  // Reader buffers come from `scratch`, as open()'s do.
+  static BookStatus measure(BookSource& source, const ZipEntry& entry, Arena& scratch,
+                            uint32_t* sizeOut);
+
  private:
   int32_t readStored(uint8_t* dst, uint32_t len);
   int32_t readDeflated(uint8_t* dst, uint32_t len);
+  // The next bytes of a protected entry's data, decrypted: 0 at its end, negative on error.
+  int32_t decrypted(uint8_t* dst, uint32_t want);
+  bool moreInput() const;
 
   BookSource* source_ = nullptr;
   const ZipEntry* entry_ = nullptr;
@@ -114,6 +133,16 @@ class ZipEntryReader {
   uint32_t pendingPos_ = 0;  // start of decoded-but-undelivered bytes
   uint32_t pendingLen_ = 0;
   bool done_ = false;
+  bool inflate_ = false;      // the entry's data is a deflate stream, with or without a cipher over it
+
+  // A protected entry: the cipher, the ciphertext still to read, and decrypted bytes in hand.
+  ContentCipher* cipher_ = nullptr;
+  uint8_t* cipherBuf_ = nullptr;
+  uint32_t cipherPos_ = 0;
+  uint32_t cipherLen_ = 0;
+  uint32_t cipherLeft_ = 0;
+  uint64_t cipherOffset_ = 0;
+  uint8_t iv_[16] = {0};
 };
 
 }  // namespace book

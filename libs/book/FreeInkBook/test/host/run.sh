@@ -57,6 +57,21 @@ make_epub "$BUILD_DIR/fixtures/minimal" minimal.epub -9
 make_epub "$BUILD_DIR/fixtures/minimal" stored.epub -0
 make_epub "$BUILD_DIR/fixtures/ncxonly" ncxonly.epub -9
 head -c 4096 /dev/zero > "$BUILD_DIR/fixtures/garbage.bin"
+# Protected twins of the minimal book (OCF encryption.xml, AES-CBC), where OpenSSL is at hand
+# to make them; test_protected reads them against the plain one
+if command -v openssl >/dev/null 2>&1; then
+  python3 ../fixtures/gen_protected.py "$BUILD_DIR/fixtures/minimal" "$BUILD_DIR/fixtures/protected.epub" \
+    00112233445566778899aabbccddeeff
+  python3 ../fixtures/gen_protected.py "$BUILD_DIR/fixtures/minimal" "$BUILD_DIR/fixtures/protected256.epub" \
+    102132435465768798a9bacbdcedfe0f1f2e3d4c5b6a798897a6b5c4d3e2f100
+  python3 ../fixtures/gen_protected.py "$BUILD_DIR/fixtures/minimal" "$BUILD_DIR/fixtures/protected-gcm.epub" \
+    102132435465768798a9bacbdcedfe0f1f2e3d4c5b6a798897a6b5c4d3e2f100 gcm
+  python3 ../fixtures/gen_protected.py "$BUILD_DIR/fixtures/minimal" "$BUILD_DIR/fixtures/protected-sized.epub" \
+    00112233445566778899aabbccddeeff sized
+  python3 ../fixtures/gen_protected.py "$BUILD_DIR/fixtures/minimal" "$BUILD_DIR/fixtures/protected-stored.epub" \
+    00112233445566778899aabbccddeeff stored
+  PROTECTED=1
+fi
 python3 ../fixtures/gen_omnibus.py "$BUILD_DIR/fixtures/omnibus.epub" 1700 >/dev/null
 
 # --- build ------------------------------------------------------------------
@@ -101,6 +116,10 @@ c++ -std=c++17 -Wall -Wextra -Werror $INCLUDES \
   $CORE_SRCS test_catalog.cpp "$BUILD_DIR"/obj/*.o \
   -o "$BUILD_DIR/test_catalog"
 
+c++ -std=c++17 -Wall -Wextra -Werror $INCLUDES \
+  $CORE_SRCS test_protected.cpp "$BUILD_DIR"/obj/*.o \
+  -o "$BUILD_DIR/test_protected"
+
 python3 ../../tools/hyphc.py ../../third_party/hyphen-patterns/hyph-en-us.pat.txt \
   "$BUILD_DIR/hyph-en-us.fibh"
 python3 ../../tools/hyphc.py ../fixtures/hyph-test-ru.pat.txt \
@@ -114,3 +133,4 @@ mkdir -p "$BUILD_DIR/cache"
 "$BUILD_DIR/test_cache" "$BUILD_DIR/fixtures" "$BUILD_DIR/cache"
 "$BUILD_DIR/test_font" "$BUILD_DIR/fixtures" ../fixtures/fonts/DejaVuSans.ttf
 "$BUILD_DIR/test_catalog" "$BUILD_DIR/fixtures" "$BUILD_DIR/cache"
+[ -z "$PROTECTED" ] || "$BUILD_DIR/test_protected" "$BUILD_DIR/fixtures"
