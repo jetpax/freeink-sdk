@@ -94,6 +94,7 @@ uint32_t layoutGenerationHash(const LayoutParams& params, uint32_t fontFingerpri
   hash = hashMix(hash, fontFingerprint);
   hash = hashMix(hash, static_cast<uint32_t>(params.defaultAlign));
   hash = hashMix(hash, static_cast<uint32_t>(params.lineSpacingPct) << 16 | params.paragraphSpacingPct);
+  if (params.imageScale != 1000) hash = hashMix(hash, params.imageScale);  // pages kept before it keep their names
   hash = hashMix(hash, params.embeddedStyles ? 1u : 0u);
   hash = hashMix(hash, params.readerOwnsBody ? 1u : 0u);
   hash = hashMix(hash, (params.bookAlign ? 1u : 0u) | (params.bookBodyFont ? 2u : 0u));

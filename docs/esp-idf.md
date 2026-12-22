@@ -67,9 +67,9 @@ extern "C" void app_main() {
   `attachInterrupt` (BUSY-edge refresh waits) via the GPIO ISR service, which
   FreeInk installs unless the firmware already has.
 - **Serial**: `Serial` and `Serial0` print to the ESP-IDF console.
-- **Wire is declared, not implemented.** Boards whose display path talks I2C
-  (Paper Mono's PMIC, the Waveshare 3.97's AXP2101) compile but fail to link
-  on ESP-IDF until `TwoWire` is backed by `driver/i2c_master`.
+- **Wire**: `TwoWire` runs on `driver/i2c_master` (`idf/src/WireIdf.cpp`), for
+  boards whose display path talks I2C (the Metalio E-Ink 4 Plus's expander and
+  TPS65185).
 - Only the display, FreeInkUI and FreeInkFont's stb_truetype engine
   (`TtfFont`, `FontChain`) are in the component; `FreeInkUIRasterFont.h` draws
   a `FontChain` in a `DisplayTarget` font slot. FreeInkFont's FreeType backend,

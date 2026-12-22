@@ -15,10 +15,81 @@ namespace book {
 
 namespace {
 
+// Streaming bilinear resampler (both directions): for a picture drawn larger
+// than it is, and for a progressive JPEG's small DC image.
+struct ProgResample {
+  uint16_t srcW = 0, srcH = 0, dstW = 0, dstH = 0;
+  uint8_t* prevRow = nullptr;  // dstW-wide, already horizontally resampled
+  uint8_t* currRow = nullptr;
+  uint8_t* outRow = nullptr;
+  int32_t prevY = -1;
+  uint32_t nextOut = 0;
+  ImageRowFn rowFn = nullptr;
+  void* user = nullptr;
+  bool stopped = false;
+
+  static uint32_t stepFp(uint16_t src, uint16_t dst) {
+    return (src <= 1 || dst <= 1) ? 0
+                                  : ((static_cast<uint32_t>(src - 1) << 16) / (dst - 1));
+  }
+
+  void scaleRow(const uint8_t* src, uint8_t* dst) const {
+    const uint32_t step = stepFp(srcW, dstW);
+    for (uint32_t x = 0; x < dstW; ++x) {
+      const uint32_t fp = x + 1 == dstW ? static_cast<uint32_t>(srcW - 1) << 16 : x * step;
+      const uint32_t x0 = fp >> 16;
+      const uint32_t x1 = x0 + 1 < srcW ? x0 + 1 : x0;
+      const uint32_t fx = fp & 0xFFFF;
+      dst[x] = static_cast<uint8_t>((src[x0] * (0x10000 - fx) + src[x1] * fx) >> 16);
+    }
+  }
+
+  bool feed(const uint8_t* srcRow, uint32_t srcY) {
+    scaleRow(srcRow, currRow);
+    const uint32_t step = stepFp(srcH, dstH);
+    while (nextOut < dstH) {
+      uint32_t fp = nextOut + 1 == dstH ? static_cast<uint32_t>(srcH - 1) << 16
+                                        : nextOut * step;
+      const uint32_t y0 = fp >> 16;
+      const uint32_t y1 = y0 + 1 < srcH ? y0 + 1 : y0;
+      if (y1 > srcY) break;
+      const uint8_t* r0 = y0 == srcY ? currRow : prevRow;
+      const uint8_t* r1 = y1 == srcY ? currRow : prevRow;
+      const uint32_t fy = fp & 0xFFFF;
+      for (uint32_t x = 0; x < dstW; ++x) {
+        outRow[x] = static_cast<uint8_t>((r0[x] * (0x10000 - fy) + r1[x] * fy) >> 16);
+      }
+      if (!rowFn(user, static_cast<uint16_t>(nextOut), outRow, dstW)) {
+        stopped = true;
+        return false;
+      }
+      ++nextOut;
+    }
+    uint8_t* t = prevRow;
+    prevRow = currRow;
+    currRow = t;
+    prevY = static_cast<int32_t>(srcY);
+    return true;
+  }
+
+  bool finish() {
+    while (nextOut < dstH && prevY >= 0) {
+      if (!rowFn(user, static_cast<uint16_t>(nextOut), prevRow, dstW)) {
+        stopped = true;
+        return false;
+      }
+      ++nextOut;
+    }
+    return true;
+  }
+};
+
 // Maps completed source rows to output rows with box-filter averaging: every
 // source pixel contributes to exactly one output pixel, so downscales keep
 // tonal detail instead of sampling every Nth pixel (nearest-neighbor's
-// aliasing reads as blur/jaggies on photos).
+// aliasing reads as blur/jaggies on photos). A picture drawn larger than it is
+// goes through ProgResample instead: averaged, output pixels that no source
+// pixel falls on stayed white, a grid of gaps through the picture.
 struct RowScaler {
   uint16_t srcW = 0;
   uint16_t srcH = 0;
@@ -32,6 +103,8 @@ struct RowScaler {
   uint32_t nextDst = 0;
   bool stopped = false;
   bool failed = false;
+  bool enlarge = false;
+  ProgResample smooth;
 
   void resetAccum() {
     memset(sums, 0, static_cast<size_t>(dstW) * sizeof(uint32_t));
@@ -54,6 +127,11 @@ struct RowScaler {
   // Feeds one completed source row; emits output rows as their source bands
   // complete.
   bool feedSourceRow(uint32_t srcY, const uint8_t* gray) {
+    if (enlarge) {
+      if (smooth.feed(gray, srcY) && srcY + 1 == srcH) smooth.finish();
+      stopped = smooth.stopped;
+      return !stopped;
+    }
     // Emit any output rows whose source band ended before this row.
     while (nextDst < dstH &&
            srcY >= static_cast<uint64_t>(nextDst + 1) * srcH / dstH) {
@@ -76,6 +154,20 @@ struct RowScaler {
 };
 
 bool initScaler(RowScaler& scaler, Arena& scratch) {
+  if (scaler.dstW > scaler.srcW || scaler.dstH > scaler.srcH) {
+    ProgResample& s = scaler.smooth;
+    s.srcW = scaler.srcW;
+    s.srcH = scaler.srcH;
+    s.dstW = scaler.dstW;
+    s.dstH = scaler.dstH;
+    s.rowFn = scaler.rowFn;
+    s.user = scaler.user;
+    s.prevRow = static_cast<uint8_t*>(scratch.alloc(s.dstW, 1));
+    s.currRow = static_cast<uint8_t*>(scratch.alloc(s.dstW, 1));
+    s.outRow = static_cast<uint8_t*>(scratch.alloc(s.dstW, 1));
+    scaler.enlarge = true;
+    return s.prevRow != nullptr && s.currRow != nullptr && s.outRow != nullptr;
+  }
   scaler.dstRow = static_cast<uint8_t*>(scratch.alloc(scaler.dstW, 1));
   scaler.sums = scratch.allocArray<uint32_t>(scaler.dstW);
   scaler.counts = scratch.allocArray<uint16_t>(scaler.dstW);
@@ -265,8 +357,8 @@ BookStatus renderJpeg(BookSource& source, const ZipEntry& entry, const PageImage
 
   state.scaler.srcW = srcW;
   state.scaler.srcH = srcH;
-  state.scaler.dstW = image.width < srcW ? image.width : srcW;
-  state.scaler.dstH = image.height < srcH ? image.height : srcH;
+  state.scaler.dstW = image.width;
+  state.scaler.dstH = image.height;
   state.scaler.rowFn = rowFn;
   state.scaler.user = user;
   state.bandW = srcW;
@@ -386,74 +478,6 @@ void buildProgHuff(ProgHuff& t) {
   }
   t.ready = true;
 }
-
-// Streaming bilinear resampler (both directions) for the small DC image.
-struct ProgResample {
-  uint16_t srcW = 0, srcH = 0, dstW = 0, dstH = 0;
-  uint8_t* prevRow = nullptr;  // dstW-wide, already horizontally resampled
-  uint8_t* currRow = nullptr;
-  uint8_t* outRow = nullptr;
-  int32_t prevY = -1;
-  uint32_t nextOut = 0;
-  ImageRowFn rowFn = nullptr;
-  void* user = nullptr;
-  bool stopped = false;
-
-  static uint32_t stepFp(uint16_t src, uint16_t dst) {
-    return (src <= 1 || dst <= 1) ? 0
-                                  : ((static_cast<uint32_t>(src - 1) << 16) / (dst - 1));
-  }
-
-  void scaleRow(const uint8_t* src, uint8_t* dst) const {
-    const uint32_t step = stepFp(srcW, dstW);
-    for (uint32_t x = 0; x < dstW; ++x) {
-      const uint32_t fp = x + 1 == dstW ? static_cast<uint32_t>(srcW - 1) << 16 : x * step;
-      const uint32_t x0 = fp >> 16;
-      const uint32_t x1 = x0 + 1 < srcW ? x0 + 1 : x0;
-      const uint32_t fx = fp & 0xFFFF;
-      dst[x] = static_cast<uint8_t>((src[x0] * (0x10000 - fx) + src[x1] * fx) >> 16);
-    }
-  }
-
-  bool feed(const uint8_t* srcRow, uint32_t srcY) {
-    scaleRow(srcRow, currRow);
-    const uint32_t step = stepFp(srcH, dstH);
-    while (nextOut < dstH) {
-      uint32_t fp = nextOut + 1 == dstH ? static_cast<uint32_t>(srcH - 1) << 16
-                                        : nextOut * step;
-      const uint32_t y0 = fp >> 16;
-      const uint32_t y1 = y0 + 1 < srcH ? y0 + 1 : y0;
-      if (y1 > srcY) break;
-      const uint8_t* r0 = y0 == srcY ? currRow : prevRow;
-      const uint8_t* r1 = y1 == srcY ? currRow : prevRow;
-      const uint32_t fy = fp & 0xFFFF;
-      for (uint32_t x = 0; x < dstW; ++x) {
-        outRow[x] = static_cast<uint8_t>((r0[x] * (0x10000 - fy) + r1[x] * fy) >> 16);
-      }
-      if (!rowFn(user, static_cast<uint16_t>(nextOut), outRow, dstW)) {
-        stopped = true;
-        return false;
-      }
-      ++nextOut;
-    }
-    uint8_t* t = prevRow;
-    prevRow = currRow;
-    currRow = t;
-    prevY = static_cast<int32_t>(srcY);
-    return true;
-  }
-
-  bool finish() {
-    while (nextOut < dstH && prevY >= 0) {
-      if (!rowFn(user, static_cast<uint16_t>(nextOut), prevRow, dstW)) {
-        stopped = true;
-        return false;
-      }
-      ++nextOut;
-    }
-    return true;
-  }
-};
 
 BookStatus renderJpegProgressive(BookSource& source, const ZipEntry& entry,
                                  const PageImage& image, Arena& scratch, ImageRowFn rowFn,

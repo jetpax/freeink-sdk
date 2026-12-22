@@ -2,6 +2,11 @@
 /* TJpgDec System Configurations R0.03          */
 /*----------------------------------------------*/
 
+/* FreeInkBook: names of its own. Some chips have an older TJpgDec in ROM, with another JDEC, and
+/  the ESP32-S31's linker script gives these names to it outright, which crashed at the first JPEG */
+#define jd_prepare		freeink_jd_prepare
+#define jd_decomp		freeink_jd_decomp
+
 #define	JD_SZBUF		512
 /* Specifies size of stream input buffer */
 

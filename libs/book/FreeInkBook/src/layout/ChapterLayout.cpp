@@ -1150,11 +1150,12 @@ class LayoutEngine : public XmlHandler {
       return;
     }
 
-    // Fit within the content box, preserving aspect, never upscaling.
+    // Fit within the content box, preserving aspect, never larger than its own
+    // size (at imageScale).
     const int32_t contentW = params_.pageWidth - params_.marginLeft - params_.marginRight;
     const int32_t contentH = params_.pageHeight - params_.marginTop - params_.marginBottom;
-    int32_t w = info.width;
-    int32_t h = info.height;
+    int32_t w = static_cast<int32_t>(static_cast<int64_t>(info.width) * params_.imageScale / 1000);
+    int32_t h = static_cast<int32_t>(static_cast<int64_t>(info.height) * params_.imageScale / 1000);
     if (w > contentW) {
       h = h * contentW / w;
       w = contentW;

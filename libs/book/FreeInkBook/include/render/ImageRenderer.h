@@ -3,8 +3,8 @@
 // FreeInk SDK — streaming image rendering for FreeInkBook (Phase 4b).
 //
 // Decodes a container image (PNG via pngle, JPEG via TJpgDec) and delivers
-// it as 8-bit grayscale rows already scaled (nearest-neighbor, no upscaling
-// beyond the requested placement) to the caller, top to bottom. The full
+// it as 8-bit grayscale rows already scaled to the requested placement (averaged
+// down, smoothly up) to the caller, top to bottom. The full
 // image never exists in memory: PNG decodes scanline-by-scanline, JPEG in
 // MCU bands, and each finished source row maps to zero or more output rows.
 //

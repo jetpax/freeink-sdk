@@ -1729,6 +1729,32 @@ void testImages() {
     opened.scratch.release(marked);
   }
 
+  // Render larger than it is: every pixel inked, none left white between them.
+  for (const PageImage& small : {sink.images[0], sink.images[1]}) {
+    if (small.width != 64) continue;
+    PageImage big = small;
+    big.width = 91;
+    big.height = 68;
+    const size_t marked = opened.scratch.mark();
+    static GrayCapture cap;
+    cap = GrayCapture{};
+    const BookStatus st = ImageRenderer::render(opened.source, opened.book.zip(), big,
+                                                opened.scratch, GrayCapture::onRow, &cap);
+    if (st == BookStatus::Ok) {  // the JPEG's is skipped when no converter existed
+      CHECK_EQ(cap.width, 91);
+      CHECK_EQ(cap.rows, 68);
+      int lightest = 0;
+      for (int y = 2; y < 30; ++y) {
+        for (int x = 50; x < 89; ++x) {
+          if (cap.pixels[y * 91 + x] > lightest) lightest = cap.pixels[y * 91 + x];
+        }
+      }
+      CHECK(lightest < 60);                           // right half, top: black throughout
+      CHECK(cap.pixels[60 * 91 + 70] > 200);          // right half, bottom: white
+    }
+    opened.scratch.release(marked);
+  }
+
   // JPEG render (sips-converted twin of the pattern): lossy, so tolerances.
   const PageImage& jpg = sink.images[1];
   if (std::strstr(jpg.href, ".jpg") != nullptr && jpg.width == 64) {
