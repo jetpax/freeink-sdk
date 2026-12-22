@@ -62,9 +62,11 @@ inline void layLetters(FontChain& chain, Pen& pen, int32_t baseline, const char*
   }
 }
 
-// A run shaped whole, from the pen on; false if no face shapes it (it is laid a letter at a time)
+// A run shaped whole, from the pen on; false if no face shapes it (it is laid a letter at a time).
+// Its own function always, for its 2 KB: folded into its caller, every line held them while its
+// letters were drawn, and FreeType's 5 KB on top ran over a 16 KB task's stack.
 template <bool kDraw, typename Lay>
-inline bool layShaped(FontChain& chain, Pen& pen, int32_t baseline, const char* text, uint32_t len,
+[[gnu::noinline]] bool layShaped(FontChain& chain, Pen& pen, int32_t baseline, const char* text, uint32_t len,
                       uint16_t sizePx, bool rtl, Lay& lay) {
   ShapedGlyph glyphs[kLineGlyphs];
   uint8_t index = 0;
@@ -87,24 +89,11 @@ inline bool layShaped(FontChain& chain, Pen& pen, int32_t baseline, const char* 
   return true;
 }
 
+// A line that isn't plain ASCII, of kLineBytes at most. Not folded in either, for its 1 KB
 template <bool kDraw, typename Lay>
-inline int32_t layLine(FontChain& chain, int32_t x, int32_t baseline, const char* text, uint32_t len,
-                       uint16_t sizePx, Lay& lay) {
+[[gnu::noinline]] int32_t layRuns(FontChain& chain, int32_t x, int32_t baseline, const char* text, uint32_t len,
+                                  uint16_t sizePx, Lay& lay) {
   Pen pen(x);
-  bool plain = len > kLineBytes;
-  for (uint32_t i = 0; i < len && !plain; ++i) {
-    if (static_cast<uint8_t>(text[i]) >= 0x80) break;
-    if (i + 1 == len) plain = true;     // all ASCII: as it is
-  }
-  if (plain || len == 0) {
-    if (kDraw) {
-      return drawText(chain, x, baseline, text, len, sizePx, 0,
-                      [&chain](uint32_t cp, int*) { return chain.fontFor(cp); }, lay);
-    }
-    layLetters<false>(chain, pen, baseline, text, len, sizePx, false, lay);
-    return pen.x();
-  }
-
   // Runs of one level, each shaped or not
   uint8_t levels[kLineBytes];
   bidiLevels(text, len, levels);
@@ -163,6 +152,24 @@ inline int32_t layLine(FontChain& chain, int32_t x, int32_t baseline, const char
     if (shaped[r] && layShaped<kDraw>(chain, pen, baseline, run, runLen, sizePx, rtl, lay)) continue;
     layLetters<kDraw>(chain, pen, baseline, run, runLen, sizePx, rtl, lay);
   }
+  return pen.x();
+}
+
+template <bool kDraw, typename Lay>
+inline int32_t layLine(FontChain& chain, int32_t x, int32_t baseline, const char* text, uint32_t len,
+                       uint16_t sizePx, Lay& lay) {
+  bool plain = len == 0 || len > kLineBytes;
+  for (uint32_t i = 0; i < len && !plain; ++i) {
+    if (static_cast<uint8_t>(text[i]) >= 0x80) break;
+    if (i + 1 == len) plain = true;     // all ASCII: as it is
+  }
+  if (!plain) return layRuns<kDraw>(chain, x, baseline, text, len, sizePx, lay);
+  if (kDraw) {
+    return drawText(chain, x, baseline, text, len, sizePx, 0,
+                    [&chain](uint32_t cp, int*) { return chain.fontFor(cp); }, lay);
+  }
+  Pen pen(x);
+  layLetters<false>(chain, pen, baseline, text, len, sizePx, false, lay);
   return pen.x();
 }
 
