@@ -1729,6 +1729,32 @@ void testImages() {
     opened.scratch.release(marked);
   }
 
+  // Render larger than it is: every pixel inked, none left white between them.
+  for (const PageImage& small : {sink.images[0], sink.images[1]}) {
+    if (small.width != 64) continue;
+    PageImage big = small;
+    big.width = 91;
+    big.height = 68;
+    const size_t marked = opened.scratch.mark();
+    static GrayCapture cap;
+    cap = GrayCapture{};
+    const BookStatus st = ImageRenderer::render(opened.source, opened.book.zip(), big,
+                                                opened.scratch, GrayCapture::onRow, &cap);
+    if (st == BookStatus::Ok) {  // the JPEG's is skipped when no converter existed
+      CHECK_EQ(cap.width, 91);
+      CHECK_EQ(cap.rows, 68);
+      int lightest = 0;
+      for (int y = 2; y < 30; ++y) {
+        for (int x = 50; x < 89; ++x) {
+          if (cap.pixels[y * 91 + x] > lightest) lightest = cap.pixels[y * 91 + x];
+        }
+      }
+      CHECK(lightest < 60);                           // right half, top: black throughout
+      CHECK(cap.pixels[60 * 91 + 70] > 200);          // right half, bottom: white
+    }
+    opened.scratch.release(marked);
+  }
+
   // JPEG render (sips-converted twin of the pattern): lossy, so tolerances.
   const PageImage& jpg = sink.images[1];
   if (std::strstr(jpg.href, ".jpg") != nullptr && jpg.width == 64) {
@@ -1913,6 +1939,37 @@ void testProgressiveJpeg() {
   CHECK(cap.pixels[10 * 64 + 52] < 100);
   CHECK(cap.pixels[40 * 64 + 52] > 160);
   CHECK(cap.pixels[24 * 64 + 4] < cap.pixels[24 * 64 + 27]);
+}
+
+// A JPEG's sharp edges decode to values below 0 and above 255. They must be
+// limited: cut to a byte, white came out black and black white.
+void testJpegSharpEdges() {
+  OpenedBook opened;
+  CHECK(opened.open("minimal.epub"));
+  if (opened.book.zip().find("OEBPS/images/edges.jpg") == nullptr) {
+    std::printf("  (sharp-edged JPEG fixture absent — PIL not installed; skipped)\n");
+    return;
+  }
+  PageImage img{};
+  img.href = "OEBPS/images/edges.jpg";
+  img.width = 64;
+  img.height = 48;
+  static GrayCapture cap;
+  cap = GrayCapture{};
+  const size_t marked = opened.scratch.mark();
+  CHECK_EQ(static_cast<int>(ImageRenderer::render(opened.source, opened.book.zip(), img,
+                                                  opened.scratch, GrayCapture::onRow, &cap)),
+           static_cast<int>(BookStatus::Ok));
+  opened.scratch.release(marked);
+  CHECK_EQ(cap.rows, 48);
+  int wrong = 0;
+  for (int y = 0; y < 48; ++y) {
+    for (int x = 0; x < 64; ++x) {
+      const bool black = (x / 3 + y / 5) % 2 != 0;
+      if ((cap.pixels[y * 64 + x] < 128) != black) ++wrong;
+    }
+  }
+  CHECK_EQ(wrong, 0);
 }
 
 // Hebrew fixture chapter (ch7): RTL paragraphs with an embedded Latin word,
@@ -2541,6 +2598,7 @@ int main(int argc, char** argv) {
   testWidowOrphan();
   testImages();
   testProgressiveJpeg();
+  testJpegSharpEdges();
   testImagePrescanMemory();
   testCjk();
   testPlainText();

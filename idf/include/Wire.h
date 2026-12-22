@@ -4,12 +4,9 @@
 #error "FreeInk's ESP-IDF Arduino shim must not be built with arduino-esp32; use the real core's headers."
 #endif
 
-// FreeInk SDK — Arduino Wire, declared only (see Arduino.h).
-// The board headers that talk I2C (M5Pm1, M5Ioe1, Axp2101) still compile, but
-// nothing implements TwoWire on ESP-IDF yet, so a device whose display path
-// needs it (Paper Mono, Waveshare 3.97) fails to link.
-// ponytail: declaration-only; back TwoWire with driver/i2c_master when an IDF
-// consumer targets one of those boards.
+// FreeInk SDK — the slice of Arduino's Wire FreeInk uses, on ESP-IDF's i2c_master driver
+// (idf/src/WireIdf.cpp, which says how the bus is shared). A build whose display path needs
+// no I2C can leave that file out: this one alone lets the board headers compile.
 
 #include <Arduino.h>
 
@@ -22,5 +19,16 @@ class TwoWire {
   uint8_t endTransmission(bool sendStop = true);
   uint8_t requestFrom(uint8_t address, uint8_t quantity, uint8_t sendStop = true);
   int read();
+
+ private:
+  bool transfer(uint8_t address, uint8_t* rx, size_t rxLength);
+
+  uint8_t _tx[32] = {};
+  uint8_t _rx[32] = {};
+  uint8_t _txLength = 0, _rxLength = 0, _rxIndex = 0;
+  uint8_t _address = 0;
+  bool _held = false, _overflow = false;
+  uint32_t _hz = 400000;
+  uint16_t _timeoutMs = 50;
 };
 extern TwoWire Wire;

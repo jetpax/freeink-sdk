@@ -43,6 +43,10 @@ struct LayoutParams {
   // Typography (Phase 4).
   uint16_t lineSpacingPct = 100;                 // line height multiplier (CrossPoint parity)
   uint16_t paragraphSpacingPct = 100;            // scales block margins (0 = compact)
+  // A picture's own size on the page, in thousandths of its pixels: more than
+  // 1000 on a panel finer than its pages are laid out for, where one pixel for
+  // one would leave pictures small beside the type.
+  uint16_t imageScale = 1000;
   TextAlign defaultAlign = TextAlign::Left;      // body alignment when CSS is silent
   // The book's own alignment for its body text, where it sets it, in place of
   // defaultAlign (which is then what text the book is silent about gets).
