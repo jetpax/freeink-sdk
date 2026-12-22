@@ -850,7 +850,13 @@ static JRESULT mcu_output (
 					if (mx == 16) {					/* Double block width? */
 						if (ix == 8) py += 64 - 8;	/* Jump to next block if double block height */
 					}
+#if JD_FASTDECODE >= 1
+					/* FreeInkBook: limited to 0 to 255, as the colors are. A sharp edge's values go
+					/  past both ends, and cut to a byte came out black on white and white on black */
+					*pix++ = BYTECLIP(*py); py++;
+#else
 					*pix++ = (uint8_t)*py++;			/* Get and store a Y value as grayscale */
+#endif
 				}
 			}
 		}
@@ -906,7 +912,7 @@ static JRESULT mcu_output (
 					*pix++ = /*G*/ BYTECLIP(yy - ((int)(0.344 * CVACC) * cb + (int)(0.714 * CVACC) * cr) / CVACC);
 					*pix++ = /*B*/ BYTECLIP(yy + ((int)(1.772 * CVACC) * cb / CVACC));
 				} else {
-					*pix++ = yy;
+					*pix++ = BYTECLIP(yy);	/* FreeInkBook: limited, as above */
 				}
 			}
 		}

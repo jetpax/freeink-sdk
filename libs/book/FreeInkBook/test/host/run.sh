@@ -38,6 +38,13 @@ except ImportError:
 d = sys.argv[1]
 Image.open(d + "/pattern.png").convert("RGB").save(d + "/pattern_prog.jpg",
                                                    progressive=True, quality=92)
+# Black bars on white: a JPEG's sharp edges decode to values past black and white.
+bars = Image.new("L", (64, 48), 255)
+for x in range(64):
+    for y in range(48):
+        if (x // 3 + y // 5) % 2:
+            bars.putpixel((x, y), 0)
+bars.save(d + "/edges.jpg", quality=60)
 PYEOF2
 
 # make_epub <stage-dir> <out.epub> <compression-flag>

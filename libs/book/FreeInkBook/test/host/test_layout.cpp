@@ -1915,6 +1915,37 @@ void testProgressiveJpeg() {
   CHECK(cap.pixels[24 * 64 + 4] < cap.pixels[24 * 64 + 27]);
 }
 
+// A JPEG's sharp edges decode to values below 0 and above 255. They must be
+// limited: cut to a byte, white came out black and black white.
+void testJpegSharpEdges() {
+  OpenedBook opened;
+  CHECK(opened.open("minimal.epub"));
+  if (opened.book.zip().find("OEBPS/images/edges.jpg") == nullptr) {
+    std::printf("  (sharp-edged JPEG fixture absent — PIL not installed; skipped)\n");
+    return;
+  }
+  PageImage img{};
+  img.href = "OEBPS/images/edges.jpg";
+  img.width = 64;
+  img.height = 48;
+  static GrayCapture cap;
+  cap = GrayCapture{};
+  const size_t marked = opened.scratch.mark();
+  CHECK_EQ(static_cast<int>(ImageRenderer::render(opened.source, opened.book.zip(), img,
+                                                  opened.scratch, GrayCapture::onRow, &cap)),
+           static_cast<int>(BookStatus::Ok));
+  opened.scratch.release(marked);
+  CHECK_EQ(cap.rows, 48);
+  int wrong = 0;
+  for (int y = 0; y < 48; ++y) {
+    for (int x = 0; x < 64; ++x) {
+      const bool black = (x / 3 + y / 5) % 2 != 0;
+      if ((cap.pixels[y * 64 + x] < 128) != black) ++wrong;
+    }
+  }
+  CHECK_EQ(wrong, 0);
+}
+
 // Hebrew fixture chapter (ch7): RTL paragraphs with an embedded Latin word,
 // a number, and mirrored parentheses, plus one all-Latin paragraph. Runs are
 // stored in VISUAL order (UAX #9 L2 down to the character), so a plain
@@ -2541,6 +2572,7 @@ int main(int argc, char** argv) {
   testWidowOrphan();
   testImages();
   testProgressiveJpeg();
+  testJpegSharpEdges();
   testImagePrescanMemory();
   testCjk();
   testPlainText();
