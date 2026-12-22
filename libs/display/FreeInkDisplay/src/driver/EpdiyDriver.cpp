@@ -238,14 +238,14 @@ uint32_t mapGray16Image(const uint8_t* levels, bool& approx, bool inverted = fal
 
 // How a frame reaches the glass.
 enum class Draw : uint8_t {
-  Gc16Reinforced,  // trimmed transitions with gentle black/white same-color reinforcement
+  Gc16Reinforced,  // trimmed transitions, unchanged black topped up, unchanged white left alone
   Gc16All,      // every pixel, unchanged ones included: each is driven through black and back
   Gc16Clean,    // every pixel to white with the full table, then every pixel from white
   Tuned,        // calibration table: changed pixels cleared to white, then driven to their level
   TunedClean,   // one black/white clear cycle, then every pixel from white with the calibration table
   TunedCleanFromFront,  // one black/white clear cycle, then every pixel from white, except that a pixel
                         // turning white is cleared from its recorded level
-  Du,           // changed pixels driven straight to black/white, unchanged black and white topped up: a few
+  Du,           // changed pixels driven straight to black/white, unchanged black topped up: a few
                 // frames, grey lands as its nearest tone
 };
 
@@ -330,7 +330,7 @@ bool drawFront(Draw how, const bool grayApprox = false) {
     return false;
   }
   const int temperature = static_cast<int>(epd_ambient_temperature());
-  // The trimmed table reinforces same-color endpoints; cleanup keeps the full erase/redraw table.
+  // The trimmed table reinforces unchanged black; cleanup keeps the full erase/redraw table.
   const EpdWaveform* fast = my_waveform_fast();
   // The stock DU mode sweeps 20 phases (~420 ms measured); the short DU table
   // drives the same black/white endpoints in 8, which interactive edits need.
@@ -389,10 +389,8 @@ bool drawFront(Draw how, const bool grayApprox = false) {
         return epd_hl_update_screen_full(&g_hl, MODE_GC16, temperature);
       }
       case Draw::Du:
-        // Every pixel, so the short table's same-color top-ups reach the ones
-        // that did not change: each scanned frame darkens undriven white a
-        // little, most along the panel's edges, and the changed-pixels update
-        // left that to build up (measured on the Metalio E-Ink4-Plus, 12/2026).
+        // Every pixel, so the short table's top-up reaches the black that did
+        // not change. White that did not change is not driven.
         return epd_hl_update_screen_full(&g_hl, MODE_DU, temperature);
       case Draw::Gc16Reinforced:
         // Only the trimmed table has gentle diagonals; retain differential fallback on allocation failure.
