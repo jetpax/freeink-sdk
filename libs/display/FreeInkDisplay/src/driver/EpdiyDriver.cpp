@@ -557,6 +557,12 @@ void EpdiyDriver::begin(EpdBus& bus) {
   epd_set_rotation(EPD_ROT_LANDSCAPE);
   my_waveform_init();
   g_hl = epd_hl_init(&MY_WAVEFORM);
+  if (g_hl.front_fb == nullptr) {
+    // No memory for EPDiy's frames: not started, so every call here returns at once.
+    LOG_ERR(TAG, "no memory for the frames; the panel is not started");
+    g_started = false;
+    return;
+  }
   // Measured on every boot, before phase skipping is on: the
   // measurement needs every (empty) phase clocked through the panel.
   const int vcomMv = measureVcomMv();
