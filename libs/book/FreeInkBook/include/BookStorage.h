@@ -14,6 +14,22 @@
 namespace freeink {
 namespace book {
 
+// Opens the protected entries of a container: those META-INF/encryption.xml lists as
+// AES-CBC (the EPUB OCF standard: the entry stored in the ZIP, its first 16 bytes the IV, the
+// content deflated before it was encrypted unless the manifest says not). The application
+// holds the book's content key, and how it came by it is its own affair; the engine only asks
+// for blocks to be decrypted as it reads, into the buffer it is reading into. Nothing here
+// writes what comes out.
+class ContentCipher {
+ public:
+  virtual ~ContentCipher() = default;
+  // The key's length in bytes: 16 (aes128-cbc) or 32 (aes256-cbc).
+  virtual uint32_t keyLength() const = 0;
+  // AES-CBC decrypt of `len` bytes, whole 16-byte blocks, from `in` to `out` (which may be
+  // the same buffer). False when it cannot.
+  virtual bool decrypt(const uint8_t iv[16], const uint8_t* in, uint32_t len, uint8_t* out) = 0;
+};
+
 // Random-access byte source for one open book file.
 //
 // readAt() returns the number of bytes actually read (which may be short at
@@ -25,6 +41,9 @@ class BookSource {
   virtual ~BookSource() = default;
   virtual int32_t readAt(uint64_t offset, void* dst, uint32_t len) = 0;
   virtual uint64_t size() const = 0;
+  // The cipher for this book's protected entries, when the application has its key. Without
+  // one a book whose content is encrypted does not open (BookStatus::Encrypted).
+  virtual ContentCipher* cipher() { return nullptr; }
 };
 
 // Writable store for one book's layout cache — flat file names inside a

@@ -38,6 +38,11 @@ constexpr size_t kMaxNameLen = 1024;
 constexpr uint32_t kInBufSize = 2048;
 constexpr uint16_t kMethodStored = 0;
 constexpr uint16_t kMethodDeflate = 8;
+// Ciphertext read and decrypted at a time for a protected entry: whole AES blocks.
+constexpr uint32_t kCipherBufSize = 2048;
+constexpr uint32_t kAesBlock = 16;
+
+bool isAes(uint16_t method) { return method == kMethodAesStored || method == kMethodAesDeflate; }
 
 uint16_t le16(const uint8_t* p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); }
 
@@ -234,6 +239,13 @@ const ZipEntry* ZipCatalog::findByHash(const uint32_t nameHash) const {
   return nullptr;
 }
 
+ZipEntry* ZipCatalog::mutableEntryByHash(const uint32_t nameHash) {
+  for (size_t i = 0; i < count_; ++i) {
+    if (entries_[i].nameHash == nameHash) return &entries_[i];
+  }
+  return nullptr;
+}
+
 BookStatus ZipEntryReader::open(BookSource& source, const ZipEntry& entry, Arena& scratch) {
   source_ = &source;
   entry_ = &entry;
@@ -241,9 +253,14 @@ BookStatus ZipEntryReader::open(BookSource& source, const ZipEntry& entry, Arena
   inPos_ = inAvail_ = compConsumed_ = 0;
   windowPos_ = pendingPos_ = pendingLen_ = 0;
   done_ = false;
+  inflate_ = false;
   decompressor_ = nullptr;
   window_ = nullptr;
   inBuf_ = nullptr;
+  cipher_ = nullptr;
+  cipherBuf_ = nullptr;
+  cipherPos_ = cipherLen_ = cipherLeft_ = 0;
+  cipherOffset_ = 0;
 
   // Raw (headerless) synthetic entries — see rawEntry(): the source IS the
   // stored data, starting at offset 0.
@@ -267,12 +284,28 @@ BookStatus ZipEntryReader::open(BookSource& source, const ZipEntry& entry, Arena
   const uint16_t extraLen = le16(local + 28);
   dataOffset_ = static_cast<uint64_t>(entry.localHeaderOffset) + sizeof(local) + nameLen + extraLen;
 
-  if (entry.method == kMethodStored) {
+  if (isAes(entry.method)) {
+    // A protected entry: its IV, then whole blocks, the last of them padded. Without the
+    // book's key it stays shut.
+    cipher_ = source.cipher();
+    if (cipher_ == nullptr) return BookStatus::Encrypted;
+    if (entry.compressedSize < 2 * kAesBlock || (entry.compressedSize % kAesBlock) != 0) {
+      return BookStatus::Truncated;
+    }
+    if (!readFully(source, dataOffset_, iv_, kAesBlock)) return BookStatus::IoError;
+    cipherOffset_ = dataOffset_ + kAesBlock;
+    cipherLeft_ = entry.compressedSize - kAesBlock;
+    cipherBuf_ = static_cast<uint8_t*>(scratch.alloc(kCipherBufSize, 16));
+    if (cipherBuf_ == nullptr) return BookStatus::OutOfMemory;
+    if (entry.method == kMethodAesStored) return BookStatus::Ok;
+  } else if (entry.method == kMethodStored) {
     if (entry.compressedSize != entry.uncompressedSize) return BookStatus::Truncated;
     return BookStatus::Ok;
+  } else if (entry.method != kMethodDeflate) {
+    return BookStatus::Unsupported;
   }
-  if (entry.method != kMethodDeflate) return BookStatus::Unsupported;
 
+  inflate_ = true;
   decompressor_ = scratch.alloc(sizeof(tinfl_decompressor), alignof(uint64_t));
   window_ = static_cast<uint8_t*>(scratch.alloc(TINFL_LZ_DICT_SIZE, 16));
   inBuf_ = static_cast<uint8_t*>(scratch.alloc(kInBufSize, 16));
@@ -286,11 +319,94 @@ BookStatus ZipEntryReader::open(BookSource& source, const ZipEntry& entry, Arena
 int32_t ZipEntryReader::read(void* dst, uint32_t len) {
   if (source_ == nullptr || entry_ == nullptr) return -1;
   if (len == 0) return 0;
-  return entry_->method == kMethodStored ? readStored(static_cast<uint8_t*>(dst), len)
-                                         : readDeflated(static_cast<uint8_t*>(dst), len);
+  return inflate_ ? readDeflated(static_cast<uint8_t*>(dst), len)
+                  : readStored(static_cast<uint8_t*>(dst), len);
+}
+
+bool ZipEntryReader::moreInput() const {
+  if (cipher_ != nullptr) return cipherLeft_ > 0 || cipherLen_ > 0;
+  return compConsumed_ < entry_->compressedSize;
+}
+
+int32_t ZipEntryReader::decrypted(uint8_t* dst, uint32_t want) {
+  uint32_t out = 0;
+  while (out < want) {
+    if (cipherLen_ == 0) {
+      if (cipherLeft_ == 0) break;
+      const uint32_t take = cipherLeft_ < kCipherBufSize ? cipherLeft_ : kCipherBufSize;
+      if (!readFully(*source_, cipherOffset_, cipherBuf_, take)) return -1;
+      // CBC: each block is unmasked with the ciphertext block before it, so the last one of
+      // this read is kept for the next
+      uint8_t next[kAesBlock];
+      memcpy(next, cipherBuf_ + take - kAesBlock, kAesBlock);
+      if (!cipher_->decrypt(iv_, cipherBuf_, take, cipherBuf_)) return -1;
+      memcpy(iv_, next, kAesBlock);
+      cipherOffset_ += take;
+      cipherLeft_ -= take;
+      cipherPos_ = 0;
+      cipherLen_ = take;
+      if (cipherLeft_ == 0) {
+        // The last block's last byte says how many bytes of it are padding
+        const uint8_t pad = cipherBuf_[take - 1];
+        if (pad == 0 || pad > kAesBlock) return -1;
+        cipherLen_ -= pad;
+      }
+      continue;
+    }
+    const uint32_t n = cipherLen_ < (want - out) ? cipherLen_ : (want - out);
+    memcpy(dst + out, cipherBuf_ + cipherPos_, n);
+    cipherPos_ += n;
+    cipherLen_ -= n;
+    out += n;
+  }
+  return static_cast<int32_t>(out);
+}
+
+BookStatus ZipEntryReader::measure(BookSource& source, const ZipEntry& entry, Arena& scratch,
+                                   uint32_t* sizeOut) {
+  *sizeOut = 0;
+  ZipEntryReader reader;
+  const size_t marked = scratch.mark();
+  BookStatus status = reader.open(source, entry, scratch);
+  if (status == BookStatus::Ok && entry.method == kMethodAesStored) {
+    // The content is all but the IV and the padding: the last block says how much that is
+    uint8_t tail[2 * kAesBlock];
+    const uint64_t at = reader.dataOffset_ + entry.compressedSize - sizeof(tail);
+    if (!readFully(source, at, tail, sizeof(tail))) {
+      status = BookStatus::IoError;
+    } else if (!reader.cipher_->decrypt(tail, tail + kAesBlock, kAesBlock, tail + kAesBlock) ||
+               tail[sizeof(tail) - 1] == 0 || tail[sizeof(tail) - 1] > kAesBlock) {
+      status = BookStatus::Encrypted;
+    } else {
+      *sizeOut = entry.compressedSize - kAesBlock - tail[sizeof(tail) - 1];
+    }
+  } else if (status == BookStatus::Ok) {
+    uint8_t* buf = static_cast<uint8_t*>(scratch.alloc(1024, 1));
+    if (buf == nullptr) {
+      status = BookStatus::OutOfMemory;
+    } else {
+      for (;;) {
+        const int32_t n = reader.read(buf, 1024);
+        if (n < 0) {
+          // What a wrong key makes of it is no deflate stream
+          status = isAes(entry.method) ? BookStatus::Encrypted : BookStatus::Truncated;
+          break;
+        }
+        if (n == 0) break;
+      }
+      *sizeOut = reader.totalProduced();
+    }
+  }
+  scratch.release(marked);
+  return status;
 }
 
 int32_t ZipEntryReader::readStored(uint8_t* dst, uint32_t len) {
+  if (cipher_ != nullptr) {
+    const int32_t n = decrypted(dst, len);
+    if (n > 0) produced_ += static_cast<uint32_t>(n);
+    return n;
+  }
   const uint32_t remaining = entry_->uncompressedSize - produced_;
   const uint32_t want = remaining < len ? remaining : len;
   if (want == 0) return 0;
@@ -314,7 +430,14 @@ int32_t ZipEntryReader::readDeflated(uint8_t* dst, uint32_t len) {
     }
     if (done_) break;
 
-    if (inAvail_ == 0 && compConsumed_ < entry_->compressedSize) {
+    if (inAvail_ == 0 && cipher_ != nullptr && moreInput()) {
+      // A protected entry's deflate stream comes out of the cipher, not straight off the card
+      const int32_t n = decrypted(inBuf_, kInBufSize);
+      if (n < 0) return -1;
+      inAvail_ = static_cast<uint32_t>(n);
+      inPos_ = 0;
+      compConsumed_ += static_cast<uint32_t>(n);
+    } else if (inAvail_ == 0 && cipher_ == nullptr && compConsumed_ < entry_->compressedSize) {
       const uint32_t left = entry_->compressedSize - compConsumed_;
       const uint32_t want = left < kInBufSize ? left : kInBufSize;
       const int32_t n = source_->readAt(dataOffset_ + compConsumed_, inBuf_, want);
@@ -326,7 +449,7 @@ int32_t ZipEntryReader::readDeflated(uint8_t* dst, uint32_t len) {
 
     size_t inBytes = inAvail_;
     size_t outBytes = TINFL_LZ_DICT_SIZE - windowPos_;
-    const mz_uint32 flags = compConsumed_ < entry_->compressedSize ? TINFL_FLAG_HAS_MORE_INPUT : 0;
+    const mz_uint32 flags = moreInput() ? TINFL_FLAG_HAS_MORE_INPUT : 0;
     const tinfl_status status = tinfl_decompress(decomp, inBuf_ + inPos_, &inBytes, window_,
                                                  window_ + windowPos_, &outBytes, flags);
     inPos_ += static_cast<uint32_t>(inBytes);
@@ -341,7 +464,7 @@ int32_t ZipEntryReader::readDeflated(uint8_t* dst, uint32_t len) {
       return -1;  // corrupt stream
     } else if (inBytes == 0 && outBytes == 0) {
       // No progress: needing input we cannot supply means truncation.
-      if (status == TINFL_STATUS_NEEDS_MORE_INPUT && compConsumed_ >= entry_->compressedSize) {
+      if (status == TINFL_STATUS_NEEDS_MORE_INPUT && !moreInput()) {
         return -1;
       }
       if (status != TINFL_STATUS_NEEDS_MORE_INPUT && status != TINFL_STATUS_HAS_MORE_OUTPUT) {

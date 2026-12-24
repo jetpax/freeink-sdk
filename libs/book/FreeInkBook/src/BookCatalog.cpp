@@ -806,7 +806,8 @@ BookStatus BookCatalog::build(BookSource& source, CacheStorage& cache, Arena& sc
   st = scanCentralDirectory(source, scratch, &entries, &entryCount);
   if (st != BookStatus::Ok) return st;
 
-  // DRM scan -- same policy as Book::open.
+  // DRM scan. Book::open reads a protected book's entries through the application's cipher
+  // (BookSource::cipher); this catalogue doesn't yet, so any content encryption shuts it.
   {
     const int encRow =
         findBuildEntry(entries, entryCount, ZipCatalog::hashPath("META-INF/encryption.xml"));
