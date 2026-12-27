@@ -223,11 +223,40 @@ bool crossesScripts(uint32_t a, uint32_t b) {
 // Full-width punctuation carries a built-in half-em of space — trailing for
 // closers/stops, leading for openers. When two land adjacent (。」 or 」（)
 // JLREQ compresses the pair by half an em; fonts render each glyph in a
-// full em, so layout removes the overlap between them.
-bool cjTrailingHalf(uint32_t cp) {
+// full em, so layout removes the overlap between them. A stop drawn in the
+// middle of its em has no such half to give, and a closer pulled over it
+// would land on it: 、。，． in traditional Chinese, and ：； everywhere but in
+// simplified Chinese.
+enum class CjStops : uint8_t {
+  Cornered,     // simplified Chinese: every stop is in its em's corner
+  ColonsApart,  // Japanese, Korean and the rest: ：； are in the middle
+  Centred,      // traditional Chinese: all of them are
+};
+
+// Where the stops of a book in `language` (BCP 47, or as "zh_TW") are drawn. Chinese is
+// traditional by its script, or by a region that writes it so.
+CjStops cjStops(const char* language) {
+  char tag[24];
+  size_t n = 0;
+  for (; language != nullptr && language[n] != '\0' && n < sizeof(tag) - 1; ++n) {
+    const char c = language[n];
+    tag[n] = c == '_' ? '-' : c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
+  }
+  tag[n] = '\0';
+  if (strncmp(tag, "zh", 2) != 0 && strncmp(tag, "chi", 3) != 0) return CjStops::ColonsApart;
+  static const char* const kTraditional[] = {"-hant", "-tw", "-hk", "-mo"};
+  for (const char* where : kTraditional) {
+    if (strstr(tag, where) != nullptr) return CjStops::Centred;
+  }
+  return CjStops::Cornered;
+}
+
+bool cjTrailingHalf(uint32_t cp, CjStops stops) {
   switch (cp) {
-    case 0x3001: case 0x3002:                                // 、。
-    case 0xFF0C: case 0xFF0E: case 0xFF1A: case 0xFF1B:      // ，．：；
+    case 0x3001: case 0x3002: case 0xFF0C: case 0xFF0E:      // 、。，．
+      return stops != CjStops::Centred;
+    case 0xFF1A: case 0xFF1B:                                // ：；
+      return stops == CjStops::Cornered;
     case 0x3009: case 0x300B: case 0x300D: case 0x300F:      // 〉》」』
     case 0x3011: case 0x3015: case 0x3017: case 0x3019: case 0x301B:
     case 0xFF09: case 0xFF3D: case 0xFF5D:                   // ）］｝
@@ -251,11 +280,10 @@ bool cjLeadingHalf(uint32_t cp) {
 // Pixels removed between an adjacent full-width punctuation pair (0 when
 // the pair does not compress). Exactly one half-em comes out: the closer's
 // trailing space, or failing that the opener's leading space.
-int32_t cjkCompression(uint32_t prev, uint32_t cp, uint16_t sizePx) {
-  const bool prevPunct = cjTrailingHalf(prev) || cjLeadingHalf(prev);
-  const bool curPunct = cjTrailingHalf(cp) || cjLeadingHalf(cp);
-  if (!prevPunct || !curPunct) return 0;
-  if (cjTrailingHalf(prev) || cjLeadingHalf(cp)) return -(static_cast<int32_t>(sizePx) / 2);
+int32_t cjkCompression(uint32_t prev, uint32_t cp, uint16_t sizePx, CjStops stops) {
+  const auto punct = [](uint32_t c) { return cjTrailingHalf(c, CjStops::Cornered) || cjLeadingHalf(c); };
+  if (!punct(prev) || !punct(cp)) return 0;
+  if (cjTrailingHalf(prev, stops) || cjLeadingHalf(cp)) return -(static_cast<int32_t>(sizePx) / 2);
   return 0;
 }
 
@@ -1277,7 +1305,7 @@ class LayoutEngine : public XmlHandler {
     if (prevCp != 0) {
       adv += params_.font->kerning26_6(prevCp, cp, sizePx, flags);
       if (crossesScripts(prevCp, cp)) adv += fine(sizePx / 4);
-      adv += fine(cjkCompression(prevCp, cp, sizePx));
+      adv += fine(cjkCompression(prevCp, cp, sizePx, stops_));
     }
     return adv;
   }
@@ -1415,6 +1443,7 @@ class LayoutEngine : public XmlHandler {
     // Korean lines break only at spaces (libunibreak still sees "ko" for its
     // own tailoring — same suffix trick as "ja-strict").
     keepAll_ = false;
+    stops_ = cjStops(params_.language);
     if (params_.language != nullptr) {
       const size_t langLen = strlen(params_.language);
       if (langLen >= 9 && strcmp(params_.language + langLen - 9, "-keep-all") == 0) {
@@ -1539,7 +1568,7 @@ class LayoutEngine : public XmlHandler {
       if (cp == ' ') {
         ++rec.spaceCount;
       } else if (prev != 0 && isCjk(prev) && isCjk(cp) &&
-                 cjkCompression(prev, cp, 2) == 0) {  // compressed pairs don't stretch
+                 cjkCompression(prev, cp, 2, stops_) == 0) {  // compressed pairs don't stretch
         if (isHangul(prev) && isHangul(cp)) ++rec.hangulGaps;
         else ++rec.cjkGaps;
       }
@@ -1762,7 +1791,7 @@ class LayoutEngine : public XmlHandler {
           i = next;
           continue;
         }
-        const bool compGap = linePrev != 0 && cjkCompression(linePrev, cp, 2) != 0;
+        const bool compGap = linePrev != 0 && cjkCompression(linePrev, cp, 2, stops_) != 0;
         const bool syllableGap = spreadSyllables && linePrev != 0 && !compGap &&
                                  isHangul(linePrev) && isHangul(cp);
         const bool cjkGap = linePrev != 0 && !compGap && justify && isCjk(linePrev) &&
@@ -2089,6 +2118,7 @@ class LayoutEngine : public XmlHandler {
   PageGlyph* glyphBuf_ = nullptr;          // a shaped run's, as it is put together (emitShaped)
   bool paraRtl_ = false;
   bool keepAll_ = false;  // the language's lines break only at spaces (ko-keep-all)
+  CjStops stops_ = CjStops::ColonsApart;  // where the language's full-width stops are drawn
   Span* spans_ = nullptr;
   PageTextRun* runs_ = nullptr;
   PageImage* images_ = nullptr;

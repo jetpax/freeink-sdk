@@ -2501,6 +2501,52 @@ void testCjPunctuationCompression() {
   if (plain != nullptr) CHECK_EQ(plain->width, 64);
 }
 
+// Where a language draws a stop in the middle of its em, the stop has no trailing half to give: a
+// closer after it isn't pulled back, or it would land on it. An opener after it still is, by its
+// own leading half, and so is whatever follows a closer.
+void testCjCentredStops() {
+  // Whether the closer after a stop, and after a colon, is pulled back over it
+  struct Case { const char* language; bool stop, colon; };
+  static const Case kCases[] = {
+      {"zh-Hant", false, false}, {"zh-TW", false, false}, {"zh_HK", false, false},
+      {"ZH-hant-mo", false, false}, {"zho-Hant", false, false},
+      {"zh", true, true}, {"zh-Hans", true, true}, {"zh-CN", true, true},
+      {"ja", true, false}, {"en", true, false}, {"ko-keep-all", true, false},
+  };
+  for (const Case& c : kCases) {
+    CjFakeFont font;
+    LayoutParams params = stickyParams(font);
+    params.language = c.language;
+    CjRunSink sink;
+    // 「天地。」人, 「山水：」心, 月。「花」，草
+    CHECK(layoutTxt("cjstops.txt",
+                    "\xE3\x80\x8C\xE5\xA4\xA9\xE5\x9C\xB0\xE3\x80\x82\xE3\x80\x8D\xE4\xBA\xBA"
+                    "\n\n"
+                    "\xE3\x80\x8C\xE5\xB1\xB1\xE6\xB0\xB4\xEF\xBC\x9A\xE3\x80\x8D\xE5\xBF\x83"
+                    "\n\n"
+                    "\xE6\x9C\x88\xE3\x80\x82\xE3\x80\x8C\xE8\x8A\xB1\xE3\x80\x8D\xEF\xBC\x8C\xE8\x8D\x89",
+                    params, sink));
+    // Pulled back, the closer starts a run of its own at 24 + 64 - 8; left alone, it is in one run
+    // with the rest of its line
+    const CjRunSink::Rec* stop = sink.find("\xE3\x80\x8D\xE4\xBA\xBA");    // 」人
+    const CjRunSink::Rec* colon = sink.find("\xE3\x80\x8D\xE5\xBF\x83");   // 」心
+    const CjRunSink::Rec* whole = sink.find("\xE3\x80\x8C\xE5\xA4\xA9\xE5\x9C\xB0\xE3\x80\x82\xE3\x80\x8D\xE4\xBA\xBA");
+    const CjRunSink::Rec* wholeColon = sink.find("\xE3\x80\x8C\xE5\xB1\xB1\xE6\xB0\xB4\xEF\xBC\x9A\xE3\x80\x8D\xE5\xBF\x83");
+    CHECK_EQ(whole == nullptr, c.stop);
+    CHECK_EQ(stop != nullptr && stop->x == 80, c.stop);
+    CHECK_EQ(wholeColon == nullptr, c.colon);
+    CHECK_EQ(colon != nullptr && colon->x == 80, c.colon);
+    // In every language: 「 after the stop at 24 + 32 - 8, and ， after 」 at 48 + 48 - 8
+    const CjRunSink::Rec* opener = sink.find("\xE3\x80\x8C\xE8\x8A\xB1");  // 「花
+    const CjRunSink::Rec* comma = sink.find("\xEF\xBC\x8C\xE8\x8D\x89");   // ，草
+    CHECK(opener != nullptr && comma != nullptr);
+    if (opener != nullptr && comma != nullptr) {
+      CHECK_EQ(opener->x, 48);
+      CHECK_EQ(comma->x, 88);
+    }
+  }
+}
+
 // The quarter-em CJK↔Latin gap is Japanese convention; Korean attaches
 // particles directly to Latin words with no extra air.
 void testCjkLatinGap() {
@@ -2727,6 +2773,7 @@ int main(int argc, char** argv) {
 #endif
   testKoreanSpacing();
   testCjPunctuationCompression();
+  testCjCentredStops();
   testCjkLatinGap();
   testFocusReading();
   if (argc > 3) {
