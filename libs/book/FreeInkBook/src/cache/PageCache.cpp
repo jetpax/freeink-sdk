@@ -64,7 +64,10 @@ static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t
 // Bump when layout BEHAVIOR changes without a format change (ligatures,
 // breaking rules, spacing math) — stale caches would otherwise render with
 // mismatched widths after a firmware update.
-constexpr uint32_t kLayoutRevision = 13;  // 13: #id selectors, two classes on one step, @media
+constexpr uint32_t kLayoutRevision = 14;  // 14: what a line break leaves of a shaped word is
+                                          // shaped by the word's face (a dash's glyph was
+                                          // another face's, and kept in the page)
+                                          // (13: #id selectors, two classes on one step, @media
                                           // for the screen and sheets over 64 KB styled; a
                                           // run's family in its style flags (font-family)
                                           // (12: display:block (flex, list-item…) starts a paragraph,

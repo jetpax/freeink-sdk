@@ -86,6 +86,15 @@ class Font {
     return -1;
   }
 
+  // The same, by the face shape() named in *face: for a piece of a text it shaped whole, such as
+  // what a line break leaves of a word, which by itself could be given another face (a dash has no
+  // script), whose glyphs aren't numbered as that one's are. A font of one face has no other.
+  virtual int32_t shapeBy(uint8_t face, const char* text, uint32_t len, uint16_t sizePx, uint8_t styleFlags,
+                          bool rtl, ShapedGlyph* out, uint32_t max) {
+    (void)face;
+    return shape(text, len, sizePx, styleFlags, rtl, out, max, nullptr);
+  }
+
   // Horizontal advance of one codepoint, in pixels.
   virtual int16_t advance(uint32_t codepoint, uint16_t sizePx, uint8_t styleFlags) = 0;
 

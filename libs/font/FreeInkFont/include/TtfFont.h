@@ -149,6 +149,8 @@ class FontChain : public Font {
   // its first letter where none does; *face is that face's number (face()).
   int32_t shape(const char* text, uint32_t len, uint16_t sizePx, uint8_t styleFlags, bool rtl,
                 ShapedGlyph* out, uint32_t max, uint8_t* face) override;
+  int32_t shapeBy(uint8_t face, const char* text, uint32_t len, uint16_t sizePx, uint8_t styleFlags, bool rtl,
+                  ShapedGlyph* out, uint32_t max) override;
 
   // The face numbered `index`, as added, nullptr past the last; `faceFlagsOut` (optional) gets its
   // style, as fontFor gives it.

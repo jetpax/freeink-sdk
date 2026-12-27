@@ -6,7 +6,8 @@
 #
 #   run_shaping.sh <telugu font> <farsi font> <hebrew font> [out dir]
 #
-# Each chapter's first page is left in the out dir as a PNG to look at.
+# Each chapter's first page is left in the out dir as a PNG to look at, and a page with a word
+# broken before its dash, in Telugu and in Farsi.
 set -eu
 
 cd "$(dirname "$0")"
@@ -99,7 +100,7 @@ c++ -std=c++17 -O1 -Wall -Wextra -Werror $DEFINES $INCLUDES \
 STATUS=0
 "$BUILD_DIR/test_shaping" "$BUILD_DIR/shaping.epub" "$TELUGU" "$FARSI" "$HEBREW" ../fixtures/fonts/DejaVuSans.ttf "$BUILD_DIR" ||
   STATUS=$?
-for script in te fa he titles; do
+for script in te fa he titles dash-te dash-fa; do
   python3 - "$BUILD_DIR/$script.pgm" "$OUT/shaping-$script.png" <<'EOF'
 import struct, sys, zlib
 data = open(sys.argv[1], "rb").read()

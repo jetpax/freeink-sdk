@@ -272,6 +272,12 @@ int32_t FontChain::shape(const char* text, uint32_t len, uint16_t sizePx, uint8_
   return font->shape(text, len, sizePx, styleFlags, rtl, out, max, nullptr);
 }
 
+int32_t FontChain::shapeBy(uint8_t face, const char* text, uint32_t len, uint16_t sizePx, uint8_t styleFlags,
+                           bool rtl, ShapedGlyph* out, uint32_t max) {
+  if (face >= count_) return -1;
+  return entries_[face].font->shape(text, len, sizePx, styleFlags, rtl, out, max, nullptr);
+}
+
 int16_t FontChain::advance(uint32_t codepoint, uint16_t sizePx, uint8_t styleFlags) {
   RasterFont* font = fontFor(codepoint, styleFlags);
   return font != nullptr ? font->advance(codepoint, sizePx, styleFlags) : 0;

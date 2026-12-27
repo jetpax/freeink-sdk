@@ -1973,9 +1973,11 @@ class LayoutEngine : public XmlHandler {
   }
 
   // Emits a segment of shaped words (markShapedWords) as one shaped run: its text as it is read,
-  // then its glyphs as they are seen, left to right. Each word is shaped again as it was measured;
-  // right to left, the last word comes first. The spaces between them are glyphs of none, by the
-  // space's advance. The run goes where emitSeg's would, and is as wide as the words measured.
+  // then its glyphs as they are seen, left to right. Each word is shaped again as it was measured,
+  // by the face that shaped it whole: where the line breaks inside a word, what is left of it may
+  // have no letter to choose that face by (a dash). Right to left, the last word comes first. The
+  // spaces between them are glyphs of none, by the space's advance. The run goes where emitSeg's
+  // would, and is as wide as the words measured.
   bool emitShaped(const Seg& sg, int16_t& baselineY, int32_t& x, uint16_t sizePx) {
     const bool rtl = (sg.level & 1) != 0;
     const uint16_t runSize = spanSizePx(*sg.span);
@@ -2008,8 +2010,8 @@ class LayoutEngine : public XmlHandler {
       if (parText_[from] == ' ') {
         put(0, from - sg.start, shapedAdv_[from], 0, 0);
       } else {
-        const int32_t n = params_.font->shape(parText_ + from, to - from, runSize, sg.span->flags, rtl,
-                                              shapeBuf_, kShapeCap, nullptr);
+        const int32_t n = params_.font->shapeBy(shapedFace_[from], parText_ + from, to - from, runSize,
+                                                sg.span->flags, rtl, shapeBuf_, kShapeCap);
         for (int32_t k = 0; k < n && k < static_cast<int32_t>(kShapeCap); ++k) {
           const font::ShapedGlyph& g = shapeBuf_[k];
           put(g.glyph, from - sg.start + g.cluster, g.advance, g.dx, g.dy);

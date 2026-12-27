@@ -7,9 +7,11 @@
 //   test_shaping <book.epub> <telugu font> <farsi font> <hebrew font> <latin font> <out dir>
 //
 // run_shaping.sh builds it, makes the book, and turns the pages into PNGs.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #include <FreeInkBook.h>
@@ -216,6 +218,111 @@ void drawTitles(FontChain& chain, const char* out) {
   std::fclose(f);
 }
 
+// A book in memory, as plain text
+class TextSource : public BookSource {
+ public:
+  explicit TextSource(const char* text) : text_(text), size_(std::strlen(text)) {}
+  int32_t readAt(uint64_t offset, void* dst, uint32_t len) override {
+    if (offset >= size_) return 0;
+    const uint64_t n = std::min<uint64_t>(len, size_ - offset);
+    std::memcpy(dst, text_ + offset, n);
+    return static_cast<int32_t>(n);
+  }
+  uint64_t size() const override { return size_; }
+
+ private:
+  const char* text_;
+  uint64_t size_;
+};
+
+// Checks that every shaped run's glyphs are those its own face gives its words, and as wide as the
+// run was measured; draws the first page where a line begins with `piece`
+class DashSink : public PageSink {
+ public:
+  DashSink(FontChain& fonts, const char* piece, bool rtl, const char* out)
+      : fonts_(fonts), piece_(piece), rtl_(rtl), out_(out) {}
+
+  bool onPage(const Page& page) override {
+    bool here = false;
+    for (uint16_t r = 0; r < page.runCount; ++r) {
+      const PageTextRun& run = page.runs[r];
+      if (run.glyphFace == 0) continue;
+      auto* face = fonts_.face(static_cast<uint8_t>(run.glyphFace - 1));
+      std::vector<std::pair<uint32_t, uint32_t>> drawn, own;  // cluster, glyph
+      int32_t width = 0;
+      for (uint32_t i = 0; i < run.glyphCount; ++i) {
+        freeink::font::ShapedGlyph g;
+        run.glyphAt(i, g);
+        width += g.advance;
+        if (run.text[g.cluster] != ' ') drawn.push_back({g.cluster, g.glyph});
+      }
+      for (uint32_t from = 0, to; from < run.len; from = to + 1) {
+        for (to = from; to < run.len && run.text[to] != ' ';) ++to;
+        freeink::font::ShapedGlyph g[128];
+        const int32_t n = to > from ? face->shape(run.text + from, to - from, run.sizePx, run.styleFlags, rtl_, g,
+                                                  128, nullptr)
+                                    : 0;
+        for (int32_t i = 0; i < n; ++i) own.push_back({from + g[i].cluster, g[i].glyph});
+      }
+      std::sort(drawn.begin(), drawn.end());
+      std::sort(own.begin(), own.end());
+      if (drawn != own) ++wrongGlyphs;
+      const bool lineGoesOn = r + 1 < page.runCount && page.runs[r + 1].baselineY == run.baselineY;
+      if (lineGoesOn && std::abs(run.x + ((width + 32) >> 6) - page.runs[r + 1].x) > 1) ++wrongWidths;
+      const size_t n = std::strlen(piece_);
+      if (run.len >= n && std::memcmp(run.text, piece_, n) == 0) here = true;
+    }
+    if (here && pieces++ == 0 && out_ != nullptr) draw(page);
+    return true;
+  }
+
+  int pieces = 0, wrongGlyphs = 0, wrongWidths = 0;
+
+ private:
+  void draw(const Page& page) {
+    std::vector<uint8_t> frame(kWidth * kHeight, 0xFF);
+    FrameTarget target{frame.data(), kWidth, kHeight, kWidth, FrameFormat::Gray8, FrameRotation::None};
+    PageRenderer::renderText(page, fonts_, target);
+    FILE* f = std::fopen(out_, "wb");
+    std::fprintf(f, "P5\n%d %d\n255\n", kWidth, kHeight / 4);
+    std::fwrite(frame.data(), 1, frame.size() / 4, f);
+    std::fclose(f);
+  }
+  FontChain& fonts_;
+  const char* piece_;
+  bool rtl_;
+  const char* out_;
+};
+
+// A dash joined to a word, the line broken before it, in the fonts as a reader has them: the Latin
+// face first, the script's after it. The rest of the word has no letter of its script, and is
+// drawn by the word's face all the same.
+void breakAtDash(FontChain& fonts, const char* language, const char* text, const char* piece, bool rtl,
+                 const char* out) {
+  int pieces = 0, wrongGlyphs = 0, wrongWidths = 0;
+  for (int width = 120; width <= kWidth - 2 * kMargin; width += 6) {
+    TextSource source(text);
+    LayoutParams params;
+    params.pageWidth = static_cast<int16_t>(width + 2 * kMargin);
+    params.pageHeight = kHeight;
+    params.marginLeft = params.marginRight = params.marginTop = params.marginBottom = kMargin;
+    params.baseSizePx = kSize;
+    params.language = language;
+    params.font = &fonts;
+    Arena scratch{scratchBuf, sizeof(scratchBuf)};
+    DashSink sink(fonts, piece, rtl, pieces == 0 ? out : nullptr);
+    CHECK(ChapterLayout::layoutPlainText(source, params, scratch, sink) == BookStatus::Ok);
+    pieces += sink.pieces;
+    wrongGlyphs += sink.wrongGlyphs;
+    wrongWidths += sink.wrongWidths;
+  }
+  std::printf("  %s, a line beginning %s: %d seen, %d runs with another face's glyphs, %d of another width\n", language,
+              piece, pieces, wrongGlyphs, wrongWidths);
+  CHECK(pieces > 0);
+  CHECK(wrongGlyphs == 0);
+  CHECK(wrongWidths == 0);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -267,6 +374,21 @@ int main(int argc, char** argv) {
   he.add(&latinFace);
   std::snprintf(out, sizeof out, "%s/he.pgm", outDir);
   layOut(book, source, "OEBPS/he.xhtml", he, "he", out, true);
+
+  // A word broken before its dash, a face without the script's letters first. For Farsi that is the
+  // Telugu font, with its Latin letters and dashes: DejaVu Sans has Arabic letters of its own
+  FontChain reader, readerFa;
+  reader.add(&latinFace);
+  reader.add(&teRegular);
+  readerFa.add(&teRegular);
+  readerFa.add(&faRegular);
+  std::snprintf(out, sizeof out, "%s/dash-te.pgm", outDir);
+  breakAtDash(reader, "te", "రాజు అన్నాడు,— “కథ చెప్పు” అని CalmPilot 2026", "—", false, out);
+  breakAtDash(reader, "te", "రాజు కథ చెప్పాడు,—” అని CalmPilot 2026", "—”", false, nullptr);
+  breakAtDash(reader, "te", "రాజు కథ చెప్పాడు,—… అని CalmPilot 2026", "—…", false, nullptr);
+  std::snprintf(out, sizeof out, "%s/dash-fa.pgm", outDir);
+  breakAtDash(readerFa, "fa", "پادشاه گفت،— «بیا» و رفت CalmPilot 2026", "—", true, out);
+  breakAtDash(readerFa, "fa", "پادشاه گفت بیا،—» و رفت CalmPilot 2026", "—»", true, nullptr);
 
   // An interface's titles: the Latin face first, then each script's
   FontChain titles;

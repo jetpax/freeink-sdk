@@ -3,6 +3,7 @@
 // block flow, style runs, page assembly, and — critically — the O(page)
 // memory invariant are all verified with no device or font files.
 
+#include <DrawText.h>
 #include <Pen.h>
 #include <TtfFont.h>
 #include <BookProfile.h>
@@ -2084,6 +2085,122 @@ void testBidi() {
   if (ltr != nullptr) CHECK_EQ(ltr->x, params.marginLeft);
 }
 
+#if FREEINK_BOOK_PROFILE != FREEINK_BOOK_PROFILE_SMALL  // the small tier shapes nothing
+// A face that shapes: a glyph a character, numbered so that it says which face it is of (its top
+// four bits) and which character it draws, each `adv` wide.
+class ShapingFace : public CoverFont {
+ public:
+  ShapingFace(uint16_t mark, int16_t adv, uint32_t from, uint32_t to)
+      : CoverFont(adv, from, to), mark_(mark), adv_(adv) {}
+  static uint16_t glyphOf(uint16_t mark, uint32_t cp) { return static_cast<uint16_t>(mark << 12 | (cp & 0xFFF)); }
+  uint16_t mark() const { return mark_; }
+  int16_t adv() const { return adv_; }
+  int32_t shape(const char* text, uint32_t len, uint16_t, uint8_t, bool rtl, freeink::font::ShapedGlyph* out,
+                uint32_t max, uint8_t*) override {
+    uint32_t n = 0;
+    for (uint32_t at = 0; at < len;) {
+      const uint32_t from = at;
+      const uint32_t cp = freeink::font::nextCodepoint(text, len, at);
+      if (n < max) out[n] = {glyphOf(mark_, cp), from, adv_ * 64, 0, 0};
+      ++n;
+    }
+    if (rtl) std::reverse(out, out + std::min(n, max));
+    return static_cast<int32_t>(n);
+  }
+
+ private:
+  uint16_t mark_;
+  int16_t adv_;
+};
+
+// Every shaped run's glyphs are its own face's, for its own characters, and as wide as the run was
+// measured: the next run on the line starts where they end.
+class ShapedPieceSink : public PageSink {
+ public:
+  ShapedPieceSink(const ShapingFace* const* faces, const char* piece) : faces_(faces), piece_(piece) {}
+  bool onPage(const Page& page) override {
+    for (uint16_t r = 0; r < page.runCount; ++r) {
+      const PageTextRun& run = page.runs[r];
+      if (run.glyphFace == 0) continue;
+      const ShapingFace& face = *faces_[run.glyphFace - 1];
+      int32_t width = 0;
+      for (uint32_t i = 0; i < run.glyphCount; ++i) {
+        freeink::font::ShapedGlyph g;
+        run.glyphAt(i, g);
+        uint32_t at = g.cluster;
+        const uint32_t cp = freeink::font::nextCodepoint(run.text, run.len, at);
+        if (cp != ' ' && g.glyph != ShapingFace::glyphOf(face.mark(), cp)) ++wrongGlyphs;
+        width += g.advance;
+      }
+      const bool lineGoesOn = r + 1 < page.runCount && page.runs[r + 1].baselineY == run.baselineY;
+      if (lineGoesOn && page.runs[r + 1].x * 64 != run.x * 64 + width) ++wrongWidths;
+      // The piece sought: the first of its line in reading order, for it was the rest of the word
+      const uint32_t n = static_cast<uint32_t>(std::strlen(piece_));
+      if (run.len >= n && std::memcmp(run.text, piece_, n) == 0) ++pieces;
+    }
+    return true;
+  }
+  int wrongGlyphs = 0;
+  int wrongWidths = 0;
+  int pieces = 0;
+
+ private:
+  const ShapingFace* const* faces_;
+  const char* piece_;
+};
+
+// A word of a shaped script broken before the dash joined to it: what goes to the next line has no
+// letter of the script, and is still drawn by the face that shaped the word. Given the face its
+// dash would have by itself, the Latin one, its glyph's number was another sign in the word's.
+void testShapedWordBrokenAtDash() {
+  // As the reader has them: the Latin face first, with the dash and the quotes, then the script's,
+  // which has them too
+  struct LatinFace : ShapingFace {
+    using ShapingFace::ShapingFace;
+    bool hasGlyph(uint32_t cp) const override { return !freeink::font::needsShaping(cp); }
+  } latin(1, 8, 0, 0x2FFF);
+  ShapingFace script(2, 12, 0, 0x2FFF);
+  const ShapingFace* const faces[] = {&latin, &script};
+  freeink::font::FontChain chain;
+  CHECK(chain.add(&latin));
+  CHECK(chain.add(&script));
+
+  static const struct {
+    const char* language;
+    const char* text;
+    const char* piece;  // what the line break leaves of the word
+  } kCases[] = {
+      {"as", "সি কলে,— “বুঢ়ী আই” abc def", "—"},      // the dash alone
+      {"bn", "সে বলে,—” তার পরে abc def", "—”"},       // with a closing quote after it
+      {"bn", "সে বলে,—… তার পরে abc def", "—…"},       // with an ellipsis
+      {"te", "అతను అన్నాడు,—” abc def", "—”"},
+      {"fa", "او گفت،— «بیا» و رفت abc def", "—"},     // right to left
+      {"ar", "ثم قال،—” ومضى abc def", "—”"},
+  };
+  for (const auto& c : kCases) {
+    const std::string text(c.text);
+    MemorySource source(text);
+    int pieces = 0, wrongGlyphs = 0, wrongWidths = 0;
+    // Every width a line can have, so that some break the word before its dash
+    for (int16_t width = 80; width < 400; width = static_cast<int16_t>(width + 4)) {
+      LayoutParams params = stickyParams(chain);
+      params.pageWidth = static_cast<int16_t>(width + params.marginLeft + params.marginRight);
+      params.language = c.language;
+      ShapedPieceSink sink(faces, c.piece);
+      Arena scratch(scratchBuf, sizeof(scratchBuf));
+      CHECK_EQ(static_cast<int>(ChapterLayout::layoutPlainText(source, params, scratch, sink)),
+               static_cast<int>(BookStatus::Ok));
+      pieces += sink.pieces;
+      wrongGlyphs += sink.wrongGlyphs;
+      wrongWidths += sink.wrongWidths;
+    }
+    CHECK(pieces > 0);
+    CHECK_EQ(wrongGlyphs, 0);
+    CHECK_EQ(wrongWidths, 0);
+  }
+}
+#endif
+
 // Arabic fixture chapter (ch8): joining forms resolve per Unicode ch. 9 and
 // bake into run text as Presentation Forms codepoints, already in visual
 // order. Expected sequences are hand-derived from the joining rules:
@@ -2605,6 +2722,9 @@ int main(int argc, char** argv) {
   testFineAdvances();
   testBidi();
   testArabicShaping();
+#if FREEINK_BOOK_PROFILE != FREEINK_BOOK_PROFILE_SMALL
+  testShapedWordBrokenAtDash();
+#endif
   testKoreanSpacing();
   testCjPunctuationCompression();
   testCjkLatinGap();
