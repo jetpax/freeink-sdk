@@ -160,12 +160,14 @@ class Uc8279X4Driver : public PanelDriver {
   bool _vcomDefault = false;
   // The panel's VCOM_DC, measured at the first power-on (X4 Pro / X4C).
   uint8_t _vcomDc = 0x14;
+  bool _topUpBlack = false;  // the text page running is followed by topUpBlack()
   TextPagePolicy _textPolicy;
   uint8_t psr1() const { return _s3Stock ? 0x48 : _cfg.psr1; }
   uint8_t pfs() const { return _s3Stock ? 0x00 : _cfg.pfs; }
   uint8_t pll() const { return _s3Stock ? 0x09 : _cfg.pll; }
   void displayTextPage(EpdBus& bus, bool turnOff);
   void finishTextPage(EpdBus& bus);
+  void topUpBlack(EpdBus& bus);
   void initController(EpdBus& bus);
   void startBwRefresh(EpdBus& bus, bool fast);
   // Stream a framebuffer into a RAM plane: 0xFF padding for gates before the

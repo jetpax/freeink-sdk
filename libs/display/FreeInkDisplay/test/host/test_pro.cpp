@@ -1169,7 +1169,9 @@ static void testOnePassText() {
     if constexpr (std::is_same_v<Driver, Uc8179Driver> || std::is_same_v<Driver, Uc8279X4Driver>) {
       // Stock 26120701 holds black that stays black (code 10): high() keeps
       // the codes, ink() the shown page (black and gray).
-      assert(d._textAa.high()[0] == (off ? 0x9f : 0x1f));
+      // On 0x68 the second page is another screen, whose table drives that black (code 00).
+      const bool driven = std::is_same_v<Driver, Uc8279X4Driver> && BoardConfig::ACTIVE.displayControllerVariant == 0x68;
+      assert(d._textAa.high()[0] == (off && !driven ? 0x9f : 0x1f));
       assert(d._textAa.ink()[0] == static_cast<uint8_t>(~0x1f));
     } else {
       assert(d._textAa.high()[0] == 0x1f);  // after the refresh: the shown page's white mask
@@ -1205,8 +1207,10 @@ static void testOnePassText() {
       assert(lastPlane(bus, 0x10)[row * 100] == d._textAa.low()[0]);
       assert(lastPlane(bus, 0x13)[row * 100] == (held ? 0x7f : d._textAa.high()[0]));
       if constexpr (std::is_same_v<Driver, Uc8279X4Driver>) {
-        // Stock 26120701 one-pass writes no PLL.
-        for (const auto& w : bus.writes) assert(w.command != 0x30);
+        // Stock 26120701 one-pass writes no PLL; the table for another screen on ZHX 0x68 has its own rate.
+        const bool zhx = BoardConfig::ACTIVE.displayControllerVariant == 0x68;
+        if (zhx) assert(lastRegister(bus, 0x30) == kTextUc8279SwitchPll);
+        else for (const auto& w : bus.writes) assert(w.command != 0x30);
         // AA uses the same RAM row order as B/W, including after power-on.
         unsigned panelSettings = 0;
         for (const auto& w : bus.writes) {
@@ -1216,10 +1220,9 @@ static void testOnePassText() {
         }
         assert(panelSettings == 2);
         // No voltage block any more, on any vendor id; the shared profiles go
-        // up as they are. ZHX starts clean even after a separate B/W refresh.
+        // up as they are. On ZHX 0x68 both pages are another screen in place of the last.
         for (const auto& w : bus.writes) assert(w.command != 0x01);
-        const bool initialClean = !off && BoardConfig::ACTIVE.displayControllerVariant == 0x68;
-        const auto* bank = initialClean ? kTextUc8279Clean : kTextUc8279Normal;
+        const auto* bank = zhx ? kTextUc8279Switch : kTextUc8279Normal;
         for (unsigned r = 0; r < 5; ++r) assert(lastPlane(bus, 0x20 + r) == Bytes(bank + r * 49, bank + r * 49 + 49));
       }
     }
@@ -1386,21 +1389,76 @@ static void testStockTextPolicy() {
   const unsigned row = uc8179 ? 479 : 120;  // controller row of source row 0
 
   const bool zhx = !uc8179 && BoardConfig::ACTIVE.displayControllerVariant == 0x68;
-  const auto* periodic = zhx ? kTextUc8279Normal : kTextUc8279Periodic;
   page(RefreshMode::Full);
   // The opening clear, the UC8279's settle pass after it, and the page.
   const unsigned opening = !uc8179 && FREEINK_UC8279X4_SETTLE ? 3 : 2;
-  assert(refreshes() == opening && uploaded(zhx ? kTextUc8279Clean : kTextUc8279First) && vcomAtRefresh() == 0x14);
+  assert(refreshes() == opening && uploaded(zhx ? kTextUc8279Switch : kTextUc8279First) && vcomAtRefresh() == 0x14);
+  if (zhx) {  // its charge is the table's own, black and white
+    const auto* charge = reinterpret_cast<const int8_t*>(d._textAa._storage + d._textAa._size * 4);
+    assert(charge[0] == 15 && charge[100] == -20);
+  }
   // Normal pages: VCOM_DC 0x04 and black that stays black held (code 10).
   for (int i = 0; i < 3; ++i) {
     page(RefreshMode::Fast);
     assert(refreshes() == 1 && uploaded(kTextUc8279Normal) && vcomAtRefresh() == 0x04);
     assert((lastPlane(bus, 0x13)[row * 100] & 0x80) && !(lastPlane(bus, 0x10)[row * 100] & 0x80));
   }
-  // On 0x68 the fourth turn should still hold the unchanged black pixel.
-  page(RefreshMode::Fast);
-  assert(uploaded(periodic) && vcomAtRefresh() == 0x04);
-  if (zhx) assert((lastPlane(bus, 0x13)[row * 100] & 0x80) && !(lastPlane(bus, 0x10)[row * 100] & 0x80));
+  // What displayFinish() adds once the page is up: on 0x68, one frame for the page's black, or a screen
+  // that stays up fades. Not on the others.
+  const auto finished = [&] {
+    bus.clear();
+    d.finishTextPage(bus);
+    return refreshes();
+  };
+  if constexpr (!uc8179) {
+    assert(finished() == (zhx ? 1 : 0));
+    if (zhx) {
+      assert(vcomAtRefresh() == -1);  // the page's own
+      for (unsigned r = 0; r < 5; ++r) {
+        const Bytes& lut = lastPlane(bus, 0x20 + r);
+        assert(lut.size() == 49 && lut[1] == (r == 4 ? 0x41 : 0x01) && Bytes(lut.begin(), lut.begin() + 7) ==
+               Bytes(kTextUc8279TopUpBlack[r], kTextUc8279TopUpBlack[r] + 7) && Bytes(lut.begin() + 7, lut.end()) == Bytes(42, 0));
+      }
+      for (uint8_t plane : {0x10, 0x13}) {  // black is code 00, all else 11
+        assert(lastPlane(bus, plane)[row * 100] == 0x7f);
+        for (unsigned i = row * 100 + 1; i < 60000; ++i) assert(lastPlane(bus, plane)[i] == 0xff);
+      }
+      assert(finished() == 0);  // once a page
+      // A screen that stays up is topped up each time, and never needs the page that drives all its black
+      for (int i = 0; i < 9; ++i) {
+        page(RefreshMode::Fast);
+        assert(uploaded(kTextUc8279Normal) && finished() == 1);
+      }
+      // Another screen in its place, or a page turned, has the table that clears the last one, with no flash
+      // of black and no top-up; then that screen stays up as any other
+      for (int i = 0; i < 6; ++i) {
+        std::fill(base.begin() + 200, base.begin() + 240, 0xff);
+        std::fill(base.begin() + 200 + i % 4 * 10, base.begin() + 210 + i % 4 * 10, 0x00);
+        page(RefreshMode::Fast);
+        assert(refreshes() == 1 && uploaded(kTextUc8279Switch) && vcomAtRefresh() == 0x14);
+        assert(lastRegister(bus, 0x30) == kTextUc8279SwitchPll && lastRegister(bus, 0x50) == 0xD7 && finished() == 0);
+        if (i % 2) continue;
+        page(RefreshMode::Fast);
+        assert(uploaded(kTextUc8279Normal) && vcomAtRefresh() == 0x04 && lastRegister(bus, 0x30) == d.pll() && finished() == 1);
+      }
+      // So has a nearly empty screen after a black one, though all its own black was there already
+      std::fill(base.begin() + 200, base.begin() + 240, 0xff);
+      page(RefreshMode::Fast);
+      assert(uploaded(kTextUc8279Switch));
+      // and a page over a black and white screen, of which the text path knows nothing
+      d.display(bus, base.data(), nullptr, RefreshMode::Fast, false);
+      page(RefreshMode::Fast);
+      assert(refreshes() == 1 && uploaded(kTextUc8279Switch) && vcomAtRefresh() == 0x14);
+      page(RefreshMode::Fast);
+      assert(uploaded(kTextUc8279Normal) && vcomAtRefresh() == 0x04);
+    }
+  }
+  // The fourth turn drives black that stays black (code 00).
+  if (!zhx) {
+    page(RefreshMode::Fast);
+    assert(uploaded(kTextUc8279Periodic) && vcomAtRefresh() == 0x04);
+    assert(!(lastPlane(bus, 0x13)[row * 100] & 0x80) && !(lastPlane(bus, 0x10)[row * 100] & 0x80));
+  }
   // A B/W refresh restores the default VCOM_DC before it runs.
   d.setReaderRefresh(false);
   bus.clear();
@@ -1415,7 +1473,7 @@ static void testStockTextPolicy() {
   if constexpr (!uc8179) assert(lastRegister(bus, 0x50) == 0x97);
   // The same periodic policy applies immediately after a clean pass.
   page(RefreshMode::Fast);
-  assert(uploaded(periodic));
+  assert(uploaded(kTextUc8279Periodic));
   if constexpr (!uc8179) assert(lastRegister(bus, 0x50) == 0xD7);
   // Doses are stock's: first phase of each group only.
   int doses[4];

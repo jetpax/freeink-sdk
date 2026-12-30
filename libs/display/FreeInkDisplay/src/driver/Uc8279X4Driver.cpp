@@ -901,15 +901,23 @@ void Uc8279X4Driver::writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, cons
 void Uc8279X4Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   using Page = TextPagePolicy::Page;
   Page page = _textPolicy.next();
-  // ZHX 0x68: balance the initial page and avoid re-driving static ink on periodic turns.
-  if (BoardConfig::ACTIVE.displayControllerVariant == 0x68) {
-    page = !_textAa.onPanel() || page == Page::Clean || page == Page::First ? Page::Clean : Page::Normal;
-  }
-  const uint8_t* profile = page == Page::Clean      ? kTextUc8279Clean
+  // ZHX 0x68. The normal page's drive, short and at the lower VCOM_DC, leaves the last screen showing through
+  // when another takes its place, and the clean pass flashes black. So another screen, or a page over one
+  // that isn't known, gets a table of its own; a clean pass is only for when one is asked for.
+  const bool zhx = BoardConfig::ACTIVE.displayControllerVariant == 0x68;
+  const bool switched = zhx && page != Page::Clean && !_textAa.pageStays();
+  if (switched) page = Page::Periodic;  // drives all black, holds white that stays white
+  _topUpBlack = false;
+  const uint8_t* profile = switched                 ? kTextUc8279Switch
+                           : page == Page::Clean    ? kTextUc8279Clean
                            : page == Page::First    ? kTextUc8279First
                            : page == Page::Periodic ? kTextUc8279Periodic
                                                     : kTextUc8279Normal;
   if (!_textAa.compose(TextPagePolicy::pass(page))) { _textAa.invalidate(); _needFullClear = true; return; }
+  // This panel's black fades a little with every refresh that holds it, and is seen to after one, so the
+  // stock fourth page is too late for a screen that stays up (a home screen, drawn again each minute for its
+  // clock). One frame after each refresh keeps it; the whole drive each time would build up charge.
+  _topUpBlack = zhx && page == Page::Normal;
   bus.waitBusy("8279 text ready");
   restorePll(bus);
   bus.cmd(CMD_PANEL_SETTING);
@@ -926,6 +934,11 @@ void Uc8279X4Driver::displayTextPage(EpdBus& bus, bool turnOff) {
     bus.cmd(static_cast<uint8_t>(0x20 + i));
     bus.data(profile + i * 49, 49);
   }
+  if (switched) {
+    bus.cmd(CMD_PLL);
+    bus.data(kTextUc8279SwitchPll);
+    _customPllLive = true;
+  }
   bus.cmd(CMD_VCOM_DATA_INTERVAL);
   bus.data(page == Page::Clean ? 0x97 : 0xD7);
   streamPlane(bus, CMD_DTM1, _textAa.low());
@@ -933,7 +946,7 @@ void Uc8279X4Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   streamPlane(bus, CMD_DTM2, _textAa.high());
   bus.cmd(0x11);
   powerOnIfNeeded(bus, "8279 text power");
-  const uint8_t vcom = TextPagePolicy::defaultVcom(page) ? _vcomDc : TextPagePolicy::textVcom(_vcomDc);
+  const uint8_t vcom = switched || TextPagePolicy::defaultVcom(page) ? _vcomDc : TextPagePolicy::textVcom(_vcomDc);
   bus.cmd(CMD_VCOM_DC);
   bus.data(vcom);
   _vcomDefault = vcom == _vcomDc;
@@ -945,9 +958,14 @@ void Uc8279X4Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   // displayFinish() waits it out. A failed refresh discards the history.
   _grayRefreshedOnce = true;
   int doses[4];
-  textProfileDoses(profile, doses);
+  if (switched) {
+    memcpy(doses, kTextUc8279SwitchDoses, sizeof(doses));
+  } else {
+    textProfileDoses(profile, doses);
+  }
   _textAa.finish(doses[0], doses[1], doses[2], doses[3]);
   _textPolicy.shown(page);
+  if (_topUpBlack) _textPolicy.toppedUp();
   _needFullClear = false;
   _oldPlaneValid = false;
   grayLeft();
@@ -965,6 +983,35 @@ void Uc8279X4Driver::finishTextPage(EpdBus& bus) {
   if (!_pendingText) return;
   _pendingText = false;
   bus.waitRefreshComplete("UC8279 one-pass text AA");
+  if (bus.isBusy()) {
+    _textAa.invalidate();
+    _needFullClear = true;
+    return;
+  }
+  if (_topUpBlack) topUpBlack(bus);
+}
+
+// A refresh of one frame that only the shown page's black sees, straight after the page and with its
+// voltages. Tried on an X4 Pro (2026-12-29): after 60 refreshes of a page that stays, one, two and four frames
+// each looked as black as black just drawn; with none it had faded after one.
+void Uc8279X4Driver::topUpBlack(EpdBus& bus) {
+  _topUpBlack = false;
+  for (unsigned i = 0; i < 5; ++i) {
+    uint8_t row[49] = {};
+    memcpy(row, kTextUc8279TopUpBlack[i], sizeof(kTextUc8279TopUpBlack[i]));
+    bus.cmd(static_cast<uint8_t>(0x20 + i));
+    bus.data(row, sizeof(row));
+  }
+  // base() has the page's black clear and all else set: black is code 00, the rest 11
+  streamPlane(bus, CMD_DTM1, _textAa.base());
+  bus.cmd(0x11);
+  streamPlane(bus, CMD_DTM2, _textAa.base());
+  bus.cmd(0x11);
+  bus.cmd(CMD_PANEL_SETTING);
+  bus.data(_cfg.psr0);
+  bus.data(psr1());
+  bus.cmd(CMD_DISPLAY_REFRESH);
+  bus.waitRefreshComplete("UC8279 text black top-up");
   if (bus.isBusy()) {
     _textAa.invalidate();
     _needFullClear = true;

@@ -36,6 +36,8 @@ class TextPagePolicy {
     _afterClean = page == Page::Clean;
     _cleanNext = _afterGc = false;
   }
+  // The page's black was topped up (UC8279 0x68), so no fourth page need drive it.
+  void toppedUp() { _pages = 0; }
   void reset() { *this = TextPagePolicy(); }
   static TextPass pass(Page page) {
     return page == Page::Clean ? TextPass::Clean : page == Page::Periodic ? TextPass::Periodic : TextPass::HoldBlack;
@@ -217,6 +219,22 @@ public:
       hi[i] = static_cast<uint8_t>(white | grayHold);
     }
     return true;
+  }
+  // Before compose(), with both planes staged: whether the page is the shown one, or that with little changed
+  // (a screen drawn again, a clock's minute), not another in its place: most of the black of whichever has
+  // more is black in both. False when the shown page isn't known.
+  bool pageStays() const {
+    if (!_active || !_pageValid) return false;
+    const auto* was = _storage + _size * 14;
+    uint32_t now = 0, before = 0, both = 0;
+    for (uint32_t i = 0; i < _size; ++i) {
+      const uint8_t black = static_cast<uint8_t>(~(_storage[i] | low()[i] | high()[i]));
+      if (!(black | was[i])) continue;
+      now += __builtin_popcount(black);
+      before += __builtin_popcount(was[i]);
+      both += __builtin_popcount(black & was[i]);
+    }
+    return both * 2 >= (now > before ? now : before);
   }
   void finish(int blackDose, int grayDose, int holdDose, int whiteDose) {
     auto* ink = _storage + _size * 3;
