@@ -569,6 +569,13 @@ bool isBlockElement(const char* local) {
   return false;
 }
 
+// An element with no text of its own, laid out by what it is whatever its display says
+// (`figure img{display:block}` is how many books centre a picture).
+bool isDrawnElement(const char* local) {
+  return strcmp(local, "img") == 0 || strcmp(local, "image") == 0 || strcmp(local, "hr") == 0 ||
+         strcmp(local, "br") == 0;
+}
+
 bool isSuppressedElement(const char* local) {
   return strcmp(local, "head") == 0 || strcmp(local, "style") == 0 ||
          strcmp(local, "script") == 0 || strcmp(local, "title") == 0;
@@ -776,9 +783,10 @@ class LayoutEngine : public XmlHandler {
     if (hasInline) decl.applyOver(inlineDecl);
     pushState(decl);
     openElement(local, cls, elemId);
-    // A block by its tag, or by its CSS (a <span> or <a> with display:block, flex…). Kept with
-    // its state for its end, which has no CSS to go by
-    const bool block = isBlockElement(local) || decl.displayBlock == 1;
+    // A block by its tag, or by its CSS (a <span> or <a> with display:block, flex…), but never
+    // an element that is drawn by its tag below. Kept with its state for its end, which has no
+    // CSS to go by
+    const bool block = isBlockElement(local) || (decl.displayBlock == 1 && !isDrawnElement(local));
     if (stackOverflow_ == 0) stack_[stackTop_].block = block;
     if (decl.marginLeftPct >= 0) {
       pendingMarginRootPct_ += static_cast<uint32_t>(currentSizePct()) *

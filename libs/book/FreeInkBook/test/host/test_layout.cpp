@@ -2715,6 +2715,37 @@ void testDisplayAndBlockLinks() {
   CHECK_EQ(sharedLines, 0);
 }
 
+// A picture is a picture whatever its display says: `figure img{display:block}` is how most
+// books centre theirs, and it was laid out as an empty paragraph. An <hr> keeps its gap too.
+void testBlockPictures() {
+  OpenedBook opened;
+  CHECK(opened.open("minimal.epub"));
+  FakeFont font;
+  LayoutParams params = stickyParams(font);
+  params.embeddedStyles = true;
+  struct Sink : ImageCollectSink {
+    bool onPage(const Page& page) override {
+      for (uint16_t r = 0; r < page.runCount && lines < 8; ++r) baseline[lines++] = page.runs[r].baselineY;
+      return ImageCollectSink::onPage(page);
+    }
+    int16_t baseline[8];
+    int lines = 0;
+  } sink;
+  const ZipEntry* entry = opened.book.zip().find("OEBPS/text/pictures.xhtml");
+  CHECK(entry != nullptr);
+  CHECK_EQ(static_cast<int>(ChapterLayout::layout(opened.source, opened.book.zip(), *entry, entry->name, params,
+                                                  opened.scratch, sink, nullptr)),
+           static_cast<int>(BookStatus::Ok));
+  CHECK_EQ(sink.count, 2u);  // the block one and the one in its line, not the hidden one
+  CHECK(std::strcmp(sink.text, "AlphaBravoCharlieDelta") == 0);
+  CHECK_EQ(sink.lines, 4);
+  if (sink.count < 2 || sink.lines < 4) return;
+  CHECK_EQ(sink.images[0].width, 64);
+  CHECK_EQ(sink.images[0].x, sink.images[1].x);
+  CHECK(sink.images[1].y >= sink.images[0].y + sink.images[0].height);
+  CHECK_EQ(sink.baseline[2] - sink.baseline[1], sink.baseline[3] - sink.baseline[2]);
+}
+
 int main(int argc, char** argv) {
   if (argc < 3) {
     std::printf("usage: %s <fixtures-build-dir> <hyph-en-us.fibh>\n", argv[0]);
@@ -2754,6 +2785,7 @@ int main(int argc, char** argv) {
   testBookFontsInLayout();
   testStyledChapter();
   testDisplayAndBlockLinks();
+  testBlockPictures();
   testInlineFontSizes();
   testInlineSizesKeepLineGrid();
   testHyphenation(hyphenator);

@@ -64,7 +64,8 @@ static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t
 // Bump when layout BEHAVIOR changes without a format change (ligatures,
 // breaking rules, spacing math) — stale caches would otherwise render with
 // mismatched widths after a firmware update.
-constexpr uint32_t kLayoutRevision = 15;  // 15: a stop in the middle of its em gives up no half
+constexpr uint32_t kLayoutRevision = 16;  // 16: a picture or rule with display:block is laid out
+                                          // (15: a stop in the middle of its em gives up no half
                                           // of it to a closer after it (traditional Chinese)
                                           // (14: what a line break leaves of a shaped word is
                                           // shaped by the word's face (a dash's glyph was
