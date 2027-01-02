@@ -40,6 +40,8 @@ int main(void) {
   const EpdWaveform* du=my_waveform_short_du();
   const EpdWaveform* gc=my_waveform_fast();
   assert(net(du,1,15,15)==0 && net(gc,2,15,15)==0);
+  // Black that stays is kept black by one frame: with none it fades, with four it shows once cleared.
+  assert(net(du,1,0,0)==-1);
   assert(net(du,1,15,0)==-7 && net(du,1,0,15)==7);
   assert(net(gc,2,15,0)==-11 && net(gc,2,0,15)==11);
   for(int g=1;g<15;++g) assert(abs(net(gc,2,15,g)+net(gc,2,g,15))<=1);

@@ -109,7 +109,7 @@ libs/display/epdiy`.
 |---|---|
 | Full | GC16 on every pixel, unchanged ones included; the table drives a pixel that stays white or black through the other color and back, so no separate clear runs |
 | Half | Same as Full |
-| Fast | DU: changed pixels driven to black or white, black that stays black topped up, white that stays white left alone; a change over a quarter of the screen runs a shorter GC16 on the changed pixels |
+| Fast | DU: changed pixels driven to black or white, black that stays black given one frame, white that stays white left alone; a change over a quarter of the screen runs a shorter GC16 on the changed pixels |
 | Grayscale overlay | Two extra grey levels (EPDiy levels 3 and 5) written into the front buffer, drawn with GC16 on the changed pixels |
 | 16-level image | `displayGray16Image()`: small fast edits use DU, larger changes use the active gray table, and clean draws drive every pixel |
 
@@ -119,7 +119,11 @@ Judged by eye on one unit at its measured VCOM (12/2026): strips drawn and
 cleared ten times with 7 black and 7 white frames, or 11 and 11, came out
 cleanest, then 7 and 8, 11 and 14, and 11 and 18; white left undriven for 30
 updates stayed clean, and white pushed 1, 2 or 4 frames on each turned grey,
-more with every frame. `run_epdiy_waveform.py` checks the balance.
+more with every frame. Black that stays black is different: undriven, it faded to
+grey over 30 small updates, and with the four frames on each the table had,
+the ink went deeper than the next screen's clearing reaches, so a keyboard showed
+through it. One frame on each kept it black and cleared (by photo, 1/2027).
+`run_epdiy_waveform.py` checks the balance.
 
 `begin()` does not touch the glass. The first frame after it drives every pixel
 whatever the consumer requests: a differential first frame never drives pixels
