@@ -116,11 +116,10 @@ int main() {
  auto clear=[&]() {calls.clear();selected=nullptr;lastMode=-1;};
  auto run=[&](RefreshMode mode) {clear();driver.display(bus,&fb,nullptr,mode,false);};
  // Blocking B/W path (worker creation disabled): DU on the short table for
- // small fast changes, reinforced GC16 above the quarter-screen threshold.
+ // small fast changes, reinforced GC16 above a sixteenth of the screen.
  taskCreateOk=0;g_passTask=0;g_passInFlight=false;
  changed=1;run(RefreshMode::Fast);assert(calls=="+D" && lastMode==MODE_DU && selected==&shortDWave);
- changed=4;run(RefreshMode::Fast);assert(calls=="D" && lastMode==MODE_DU && selected==&shortDWave);
- for(unsigned n : {5u,100000u}) {changed=n;run(RefreshMode::Fast);assert(calls=="F" && lastMode==MODE_GC16 && selected==&fastWave);}
+ for(unsigned n : {2u,100000u}) {changed=n;run(RefreshMode::Fast);assert(calls=="F" && lastMode==MODE_GC16 && selected==&fastWave);}
  changed=0;run(RefreshMode::Fast);assert(calls=="");
  g_glassMatchesFront=false;changed=1;run(RefreshMode::Fast);assert(calls=="D");
  g_glassMatchesFront=true;
@@ -177,16 +176,16 @@ int main() {
  g_resyncPending=true;calls.clear();assert(driver.displayGray16Image(bus,image,true,true) && calls=="F" && selected==&MY_WAVEFORM && !g_resyncPending);
  drawError=FAILED;calls.clear();assert(!driver.displayGray16Image(bus,image,true,false));drawError=EPD_DRAW_SUCCESS;
  // Calibration table in use: the tuned mapping, DU below the boundary, tuned
- // at and above it (the boundary itself is exactly a quarter of the screen).
+ // above it (the boundary itself is exactly a sixteenth of the screen).
  // The B/W frames above left built-in ink on the glass, so the first
  // calibrated image clears from the recorded level, not the small-change path.
  g_tuned=true;g_glassMatchesFront=true;uint8_t direct[64]={0xB1,0xF0};
  calls.clear();assert(driver.displayGray16Image(bus,direct,true,true) && calls=="CF");
  assert(frontFb[0]==0xE4 && frontFb[1]==0xF0 && frontFb[2]==0xFF);
- for(int i=10;i<26;++i) direct[i]=0x21;  // 16 changed bytes: exactly total/4
+ for(int i=10;i<14;++i) direct[i]=0x21;  // 4 changed bytes: exactly total/16
  calls.clear();assert(driver.displayGray16Image(bus,direct,true,true) && calls=="D" && g_grayApprox);
  calls.clear();assert(driver.displayGray16Image(bus,direct,true,false) && calls=="CF" && !g_grayApprox);
- for(int i=30;i<47;++i) direct[i]=0x21;  // 17 new changed bytes: over the threshold
+ for(int i=30;i<35;++i) direct[i]=0x21;  // 5 new changed bytes: over the threshold
  calls.clear();assert(driver.displayGray16Image(bus,direct,true,true) && calls=="F" && selected==&tunedWave);
  calls.clear();assert(driver.displayGray16Image(bus,direct,true,false) && calls=="CR");  // clean from white
  g_resyncPending=true;calls.clear();assert(driver.displayGray16Image(bus,direct,true,true) && calls=="F" && selected==&MY_WAVEFORM && !g_resyncPending);

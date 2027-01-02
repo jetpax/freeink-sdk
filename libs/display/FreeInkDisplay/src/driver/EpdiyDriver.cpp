@@ -176,10 +176,14 @@ bool overlayGray() {
 // at 22/40/62/86% of the way from black to the paper).
 constexpr uint8_t kInkLevel[16] = {15, 13, 10, 9, 8, 8, 7, 6, 6, 5, 4, 4, 3, 2, 1, 0};
 
-// Changed 8-pixel groups at or below this fraction of the panel take the DU
-// small-change pass; larger changes keep the whole-panel passes, where DU
-// left ghosts.
-constexpr uint32_t kLargeChangeDivisor = 4;
+// Changes at or below this fraction of the panel (of its 8-pixel groups for a
+// B/W frame, of its pixel pairs for a 16-level image) take the short DU table: a
+// key, a clock, a move in a list. Anything larger takes the GC16 pass, as the 8
+// phases of the short table don't clear a screen. At a quarter of the panel they
+// did get whole screens (a page of text changes 19 to 27% of the pairs, a menu
+// 12%), and the page or menu before showed through the next one (Metalio
+// E-Ink4-Plus, 1/2027). The maker's firmware keeps that table for after an erase.
+constexpr uint32_t kLargeChangeDivisor = 16;
 
 // 16-level images are drawn with the calibration table (setGray16Levels),
 // built from these numbers.

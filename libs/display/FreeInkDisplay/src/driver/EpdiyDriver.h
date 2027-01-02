@@ -10,7 +10,7 @@
 // front buffer. EPDiy keeps the previous frame itself, so `prev` is unused.
 // Full clears the glass and draws every pixel from white; Half drives every
 // pixel with GC16 (unchanged ones included, which cleans DU residue); Fast uses
-// DU on changed pixels unless it changes over a quarter of the screen, which
+// DU on changed pixels unless it changes over a sixteenth of the screen, which
 // then runs GC16 on the changed pixels because DU leaves a ghost of the old screen. Grayscale overlays
 // (text anti-aliasing, images) are painted into the same front buffer as two
 // extra grey levels and drawn with GC16 over the B/W base. A 16-level image
